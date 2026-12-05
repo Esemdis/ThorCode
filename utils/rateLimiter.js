@@ -40,6 +40,12 @@ function rateLimiter({
     skipSuccessfulRequests,
     ...(requestWasSuccessful && { requestWasSuccessful }),
     keyGenerator,
+    // express-rate-limit 8 greps every keyGenerator's source for `req.ip` and
+    // logs ERR_ERL_KEY_GEN_IPV6 at error level once per limiter (24 lines at
+    // every container start). The warning is false here: every key goes through
+    // ipBucket, which already folds an IPv6 address to its /64 (clientIp.js).
+    // The check reads source text, not behaviour, so it can't see that.
+    validate: { keyGeneratorIpFallback: false },
     ...(handler && { handler }),
     ...(skip && { skip }),
   });
