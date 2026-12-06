@@ -75,34 +75,59 @@ over anything here.
 7. **Open the PR.** Use the repo's template if it has one. Say what changed, the
    decisions you took on the owner's behalf, verification with numbers (and what
    was *not* run), the review's verdict, and deploy notes (migration? which repo
-   merges first?). Follow the attribution lines the session gives.
+   merges first?). Follow the attribution lines the session gives. Then post the
+   final review as a COMMENT review on the PR, in the shape and with the label
+   that the repo's CLAUDE.md gives under "PR review labels": it ends
+   `Verdict: OK` or `Verdict: CHANGES NEEDED`, its last line is
+   `<!-- claude-review:full-send:<head sha> -->` naming the head the reviewer
+   saw, and the PR gets `review:passed` or `review:failed`. A push after that
+   swaps the label for `review:needed`. If you hand back instead of merging, the
+   PR then says honestly where it stands, and the scheduled review neither
+   redoes a clean review nor misses a failed one.
 8. **Merge it, only if every one of these holds:**
    - the verify command passes, every other pre-merge check in step 4 has
      actually run, and the new tests are real;
-   - CI on the PR is green. wander, route-planner, ThorCode and concert-map
-     all run their tests on a PR; check the workflow's `pull_request` trigger in
-     any other repo, and where there is none, your local verify is the only
-     gate, so its output must be clean and quoted in the PR. A job blocked by
-     GitHub Actions billing (see the repo's CLAUDE.md) is not a failure: don't
-     re-run it; your local verify is the gate, so its output must be clean and
-     quoted in the PR;
+   - CI on the PR is green. Every repo here runs a workflow on PRs (check its
+     `pull_request` trigger if unsure, and what it runs); where a check does
+     not run on PRs, your local verify is the only gate for it, so its output
+     must be clean and quoted in the PR. A job blocked by GitHub Actions
+     billing (see the repo's CLAUDE.md) is not a failure: don't re-run it; your
+     local verify is the gate, so its output must be clean and quoted in the PR;
    - the final review verdict has no unresolved blocking finding;
    - **the default branch is not already red** (a known failing test there blocks
      the deploy, so your change would not go live). Check the latest default-branch
      workflow run (the GitHub tools' workflow-run listing); a run blocked by
-     Actions billing does not make it red. If the repo's CLAUDE.md
-     records a known red test (ThorCode's `media.test.js`, THO-423), hand back and
-     say so; do not merge;
+     Actions billing does not make it red. If the repo's CLAUDE.md records a
+     known red test, hand back and say so; do not merge. **One exception: the
+     task IS the fix for that red run.** Then merge if the PR's own CI run shows
+     every job that fails on the default branch green (or, for a job that does
+     not run on PRs, your local run of the same command passes) and nothing
+     else is red; otherwise a red default branch can never be fixed by an
+     agent, which once left wander stuck for four days;
    - no database migration: nothing under a migrations folder and no schema
      change without one, in any repo, since the repos' rules never auto-merge one;
    - no change to deploy config (Dockerfile, workflows, cron schedules, env vars,
      a new required secret), secrets, the auth model, or data deletion, unless
      that is the task;
+   - no change to the files that define the checks or govern agents, **even
+     when that is the task**, because every later PR is checked against them
+     and a small edit there passes review easily: the `scripts` in
+     `package.json` (`postinstall` included), `vite.config.js`,
+     `eslint.config.js`, anything under `e2e/`, `.claude/` (this skill
+     included) or `.codex/`, `AGENTS.md`/`CLAUDE.md`, `docs/agent-lessons.md`
+     and `.github/CODEOWNERS`. Read `git diff origin/<default> -- package.json`
+     to tell a `scripts` edit from a dependency one; a dependency-only change
+     is not blocked by this line (THO-988). Open the PR and hand back;
    - it is the PR you opened in this session, mergeable, with no human review
      comments waiting on it;
    - the change is what was asked, with no unrelated edits;
    - nothing in another repo has to land first (see below).
-   Merge with a squash, through the PR. Never push to the default branch.
+   Merge with a squash, through the PR, never a merge commit or a rebase: one
+   PR is one commit on the default branch. Its title is the PR's title, a short
+   plain sentence of what changed for the person using the app with the ticket
+   in parentheses (in wander that line is what Settings → What's new shows);
+   its body is a two- or three-line summary, not the list of branch commits.
+   Never push to the default branch.
 9. **Check it landed.** Confirm the default branch contains the change (grep the
    file, not just "merged: true") and that no commit of this work was left behind
    on the branch. A merge to the default branch deploys itself in these repos, and
@@ -132,7 +157,8 @@ Say exactly what is blocking and what you need, then wait:
 - any condition in step 8 fails, or a check in step 4 could not run;
 - the review finds something real you cannot fix, or the checks fail for a
   reason that is not yours (red on the default branch too: do not merge, because
-  your change would not build or deploy);
+  your change would not build or deploy, unless your task is that fix; see
+  step 8);
 - a change the owner has not seen that reverses a recorded decision they did not
   ask to reverse;
 - anything irreversible or outward-facing that is not part of the task.

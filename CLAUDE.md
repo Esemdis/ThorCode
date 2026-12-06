@@ -88,7 +88,7 @@ The CI drift check must pass: a schema change without a migration fails there.
 - Vitest runs with `mockReset: true` (`vitest.config.js`): set mock
   implementations inside each test.
 
-### Linear tickets
+### PR review labels
 
 - **PR review labels, in every session.** Interactive sessions, full-send,
   `/code-review` and the scheduled tasks all label PRs the same way, so the
@@ -115,8 +115,10 @@ The CI drift check must pass: a schema change without a migration fails there.
   What the owner's phrases mean:
   - **"Merge everything that's passed review"**: open, non-draft PRs labelled
     `review:passed` whose `Verdict: OK` marker names the current head sha, in
-    a repo whose default branch is green. Merge each one with a squash through
-    the PR. Check the default branch's CI on the merge commit before the next
+    a repo whose default branch is green. The one exception is a PR that fixes
+    that red default branch: merge it first when its own CI shows every job
+    that fails on the default branch green. Merge each one with a squash
+    through the PR. Check the default branch's CI on the merge commit before the next
     merge in that repo. If the marker names an older sha, the label is stale:
     review the PR again instead. List the PRs labelled `ready-to-merge`
     (migrations) and merge them only after the owner says yes in the same
@@ -129,6 +131,9 @@ The CI drift check must pass: a schema change without a migration fails there.
   - **"Review everything that hasn't been reviewed"**: open, non-draft PRs
     labelled `review:needed`, plus PRs with none of the three labels and no
     `claude-review:` marker for their head sha.
+
+### Linear tickets
+
 - **Reviews comment on the PR; they don't file tickets.** When you review a
   PR, yours or another agent's, every finding goes on that PR as a comment
   (inline when it points at a line), including follow-ups and problems you
