@@ -90,6 +90,45 @@ The CI drift check must pass: a schema change without a migration fails there.
 
 ### Linear tickets
 
+- **PR review labels, in every session.** Interactive sessions, full-send,
+  `/code-review` and the scheduled tasks all label PRs the same way, so the
+  owner can say "merge everything that's passed review", "fix all failed
+  reviews" or "review everything that hasn't been reviewed" in any session.
+  An open PR carries exactly one of:
+  - `review:needed` (FBCA04): waiting for a review of its current head.
+  - `review:passed` (0E8A16): reviewed clean on its current head.
+  - `review:failed` (D93F0B): a blocking finding or an open question; the PR
+    is a draft.
+
+  `ready-to-merge` goes beside `review:passed` when the PR has a database
+  migration. `needs-human` and `hold` are the owner's to clear: leave those PRs
+  alone. Create a missing label with the colour above. An old
+  `review:changes-needed` counts as `review:failed`.
+
+  A review you post on a PR is a COMMENT review that ends with `Verdict: OK`,
+  `Verdict: CHANGES NEEDED` or `Verdict: NEEDS CLARIFICATION`, and on its last
+  line `<!-- claude-review:<role>:<head sha> -->`. Then set the label: OK gives
+  `review:passed`, anything else gives `review:failed` and a draft. Remove the
+  other two. A push to a PR's branch makes the verdict stale, so the session
+  that pushes swaps `review:passed` or `review:failed` for `review:needed`.
+
+  What the owner's phrases mean:
+  - **"Merge everything that's passed review"**: open, non-draft PRs labelled
+    `review:passed` whose `Verdict: OK` marker names the current head sha, in
+    a repo whose default branch is green. Merge each one with a squash through
+    the PR. Check the default branch's CI on the merge commit before the next
+    merge in that repo. If the marker names an older sha, the label is stale:
+    review the PR again instead. List the PRs labelled `ready-to-merge`
+    (migrations) and merge them only after the owner says yes in the same
+    conversation.
+  - **"Fix all failed reviews"**: open PRs labelled `review:failed`. Fix the
+    blocking findings of the latest review on the PR's own branch, verify,
+    mark the PR ready and swap the label to `review:needed`. If Linear has an
+    open "fix review findings on PR #n" ticket, comment the new head sha on it
+    and move it to Done, so the build agent doesn't redo the fix.
+  - **"Review everything that hasn't been reviewed"**: open, non-draft PRs
+    labelled `review:needed`, plus PRs with none of the three labels and no
+    `claude-review:` marker for their head sha.
 - **Reviews comment on the PR; they don't file tickets.** When you review a
   PR, yours or another agent's, every finding goes on that PR as a comment
   (inline when it points at a line), including follow-ups and problems you
