@@ -15,7 +15,7 @@ const prisma = require('../../../prisma/client');
 const {
   fail, badRequest, conflict, success,
 } = require('../../../utils/apiResponse');
-const { removeMediaFiles } = require('../../../utils/mediaRemove');
+const { removeMediaFiles, removeDerivedCopies } = require('../../../utils/mediaRemove');
 const { isClip, removeClip } = require('../../../utils/mediaClips');
 const { refuseRows, lockShows, withOwner } = require('./shared');
 
@@ -63,6 +63,10 @@ router.delete(
 
       await prisma.concertMedia.delete({ where: { id } });
       for (const link of clipLinks) await removeClip(link.id);
+      // The thumbnail and display copy, after the row so another row with the
+      // same bytes keeps them (THO-1101). Never throws: a cache is not worth
+      // failing a delete that has already happened.
+      await removeDerivedCopies(prisma, [locked.rows[0].sha256]);
       return success(res, 200, { deleted: true });
     } catch (err) {
       return fail(res, err, { context: 'DELETE /media/:id' });
@@ -124,6 +128,8 @@ router.delete(
       for (const link of clipLinks.filter((l) => removedSet.has(l.media_id) && isClip(l))) {
         await removeClip(link.id);
       }
+      // Only the removed rows' copies; see the single delete (THO-1101).
+      await removeDerivedCopies(prisma, removed.map((removedId) => byId.get(removedId).sha256));
       return success(res, 200, { deleted: removed, failed });
     } catch (err) {
       return fail(res, err, { context: 'DELETE /media' });

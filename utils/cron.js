@@ -81,6 +81,32 @@ async function cleanupExpiredPasswordResets() {
 }
 
 /**
+ * Delete media share links past their expiry, both kinds (THO-1101).
+ *
+ * Every read of either table already filters on `expires_at > now`, so an
+ * expired row does nothing a user can see; this only keeps dead token hashes
+ * from piling up, one per share ever made. Revoked links that have not expired
+ * are left alone: they go when their expiry passes like any other. Each table
+ * has its own try, so one that fails does not spare the other.
+ */
+async function cleanupExpiredShareLinks() {
+  const now = new Date();
+  for (const [model, what] of [
+    ["mediaShareLink", "media share link"],
+    ["mediaAlbumShareLink", "album share link"],
+  ]) {
+    try {
+      const deleted = await prisma[model].deleteMany({ where: { expires_at: { lt: now } } });
+      if (deleted.count > 0) {
+        console.log(`[cron] Cleaned up ${deleted.count} expired ${what}(s)`);
+      }
+    } catch (err) {
+      console.error(`[cron] Expired ${what} cleanup failed:`, err);
+    }
+  }
+}
+
+/**
  * Whether this process runs the scheduled jobs (THO-974).
  *
  * The dev and prd Doppler configs share one DATABASE_URL (see
@@ -145,6 +171,7 @@ function startCronJobs({ env = process.env, schedule = (...args) => cron.schedul
   // Cleanup expired email verifications - runs every hour
   schedule("0 * * * *", cleanupExpiredEmailVerifications);
   schedule("0 * * * *", cleanupExpiredPasswordResets);
+  schedule("0 * * * *", cleanupExpiredShareLinks);
 
   // Give newly added bands their Spotify artist id, so the band overview has a
   // photo before anyone has opened them. Silent when there is nothing to do —
@@ -202,5 +229,7 @@ function startCronJobs({ env = process.env, schedule = (...args) => cron.schedul
   });
 }
 
-module.exports = { startCronJobs, cronEnabled, cleanupExpiredPasswordResets };
+module.exports = {
+  startCronJobs, cronEnabled, cleanupExpiredPasswordResets, cleanupExpiredShareLinks,
+};
 

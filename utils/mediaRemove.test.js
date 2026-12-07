@@ -4,7 +4,7 @@ import {
 } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { removeMediaFiles } from './mediaRemove.js';
+import { removeMediaFiles, removeDerivedCopies } from './mediaRemove.js';
 import { updateSidecar } from './mediaSidecar.js';
 
 let root;
@@ -190,5 +190,48 @@ describe('removeMediaFiles', () => {
     expect(result.removed).toEqual([1, 2]);
     // Row 3 stays, so its copy may still be served and stays too.
     expect((await readdir(publicDirRemoveTho894)).sort()).toEqual(['ccc333.jpg', 'ccc333.jpg.stamp']);
+  });
+});
+
+describe('removeDerivedCopies (THO-1101)', () => {
+  const cachedTho1101 = (kind, sha) => join(root, 'cache', kind, `${sha}.webp`);
+  const seedTho1101Cache = async (shas) => {
+    for (const kind of ['thumbs', 'display']) {
+      await mkdir(join(root, 'cache', kind), { recursive: true });
+      for (const sha of shas) await writeFile(cachedTho1101(kind, sha), kind);
+    }
+  };
+
+  it('removeDerivedCopies keeps copies another live row shares and removes the rest', async () => {
+    // Keyed by checksum, so a photograph uploaded twice shares one thumbnail
+    // and one display copy between the two rows.
+    await seedTho1101Cache(['gone', 'shared']);
+    const prisma = { concertMedia: { findMany: vi.fn(async () => [{ sha256: 'shared' }]) } };
+
+    await removeDerivedCopies(prisma, ['gone', 'shared', 'never-cached', 'gone', null, undefined, '']);
+
+    expect(await exists(cachedTho1101('thumbs', 'gone'))).toBe(false);
+    expect(await exists(cachedTho1101('display', 'gone'))).toBe(false);
+    expect(await exists(cachedTho1101('thumbs', 'shared'))).toBe(true);
+    expect(await exists(cachedTho1101('display', 'shared'))).toBe(true);
+    // Empty and repeated checksums are not asked about.
+    expect(prisma.concertMedia.findMany).toHaveBeenCalledWith({
+      where: { sha256: { in: ['gone', 'shared', 'never-cached'] } },
+      select: { sha256: true },
+    });
+  });
+
+  it('asks nothing when no removed row had a checksum', async () => {
+    // The route tests' rows carry no sha256, and a findMany they did not
+    // expect must not be reached.
+    const prisma = { concertMedia: { findMany: vi.fn() } };
+    await removeDerivedCopies(prisma, [undefined, null]);
+    expect(prisma.concertMedia.findMany).not.toHaveBeenCalled();
+  });
+
+  it('logs and returns when the lookup fails, never throwing', async () => {
+    const prisma = { concertMedia: { findMany: vi.fn(async () => { throw new Error('db down'); }) } };
+    await expect(removeDerivedCopies(prisma, ['x'])).resolves.toBeUndefined();
+    expect(console.error).toHaveBeenCalled();
   });
 });

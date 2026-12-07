@@ -248,17 +248,91 @@ function ffmpegArgs({
   ];
 }
 
+// ffprobe reads a header and the first frames; a minute is far past anything a
+// readable file takes, even off a spinning disk over the network (THO-1101).
+const PROBE_TIMEOUT_MS = 60_000;
+
+// The encode limit (THO-1101). Scaled by the clip's length because a 4K HEVC
+// clip tone-mapped on the CPU can encode slower than real time: six times the
+// clip leaves room for that, and the floor keeps a short clip on a busy box
+// from being cut off. A clip whose sidecar has no duration gets two hours,
+// longer than any set's worth of footage has taken here. A wrong verdict costs
+// one clip its rendition until `--retry`, where no limit cost every clip after
+// it.
+const ENCODE_FLOOR_MS = 30 * 60_000;
+const ENCODE_UNKNOWN_DURATION_MS = 120 * 60_000;
+const ENCODE_REALTIME_FACTOR = 6;
+
 /**
- * Every clip in one show that still needs a rendition.
+ * How long one ffmpeg run may take, in milliseconds.
+ *
+ * @param {number|null} durationMs - the clip's (or the cut's) length
+ * @param {{ overrideMinutes?: number|null }} [opts] - RENDITION_TIMEOUT_MINUTES,
+ *   for a box whose encoder is slower than this assumes
+ */
+function encodeTimeLimitMs(durationMs, { overrideMinutes = null } = {}) {
+  const override = Number(overrideMinutes);
+  if (overrideMinutes != null && Number.isFinite(override) && override > 0) return override * 60_000;
+  const length = Number(durationMs);
+  if (durationMs == null || !Number.isFinite(length) || length <= 0) return ENCODE_UNKNOWN_DURATION_MS;
+  return Math.max(ENCODE_FLOOR_MS, ENCODE_REALTIME_FACTOR * length);
+}
+
+/**
+ * Why this sidecar name must not be joined onto a show folder, or null.
+ *
+ * The sidecar is a text file a person is invited to edit, so its names are as
+ * untrusted as request input (THO-1101). The service joined them straight onto
+ * the show folder, so `../x` read a file from another show and wrote its
+ * rendition and `.failed` marker outside this one's `.web`. Refused rather
+ * than cleaned up: a name that needs cleaning names no file the API wrote, and
+ * guessing which one was meant would encode the wrong thing. `..` anywhere
+ * rather than only as a whole segment, which costs a file actually called
+ * `a..b.mp4` its rendition, with a log line saying why.
+ */
+function entryNameProblem(name) {
+  if (typeof name !== 'string' || name === '') return 'name is not a non-empty string';
+  if (name === '.') return 'name is "."';
+  if (name.includes('/') || name.includes('\\')) return 'name contains a path separator';
+  if (name.includes('\0')) return 'name contains a NUL byte';
+  if (name.includes('..')) return 'name contains ".."';
+  return null;
+}
+
+const isPlainEntry = (f) => f !== null && typeof f === 'object' && !Array.isArray(f);
+
+/**
+ * What one show needs: the clips still to encode, the entries refused, or a
+ * reason to skip the show entirely.
+ *
+ * A malformed `files` skips the whole show rather than the entries that look
+ * wrong (THO-1101). `files: [null]` threw on `f.kind`, and the throw escaped the
+ * pass, so every show after this one in walk order went without renditions on
+ * every pass, for good. A sidecar that broken is the rebuild script's to report,
+ * and planning half of it would encode from a record nobody can vouch for. An
+ * unsafe name, by contrast, is one bad entry in an otherwise sound list, so only
+ * that entry is refused.
  *
  * @param {object|null} sidecar - the show's parsed concert-media.json
  * @param {string[]} webDirEntries - what `.web` already holds
+ * @returns {{ skip: string|null, jobs: object[], refused: Array<{name: *, reason: string}> }}
  */
-function pendingInShow(sidecar, webDirEntries) {
-  if (!sidecar?.files?.length) return [];
+function showPlan(sidecar, webDirEntries) {
+  if (!sidecar) return { skip: null, jobs: [], refused: [] };
+  const { files } = sidecar;
+  if (!Array.isArray(files)) return { skip: 'files is not an array', jobs: [], refused: [] };
+  if (!files.every(isPlainEntry)) {
+    return { skip: 'files holds an entry that is not an object', jobs: [], refused: [] };
+  }
   const have = new Set(webDirEntries);
-  return sidecar.files
+  const refused = [];
+  const jobs = files
     .filter((f) => f.kind === 'VIDEO' && typeof f.name === 'string' && f.name)
+    .filter((f) => {
+      const problem = entryNameProblem(f.name);
+      if (problem) refused.push({ name: f.name, reason: problem });
+      return !problem;
+    })
     .filter((f) => !have.has(`${f.name}.mp4`) && !have.has(`${f.name}.mp4${FAILED_SUFFIX}`))
     .map((f) => ({
       name: f.name,
@@ -270,6 +344,17 @@ function pendingInShow(sidecar, webDirEntries) {
       bytes: f.bytes ?? null,
       durationMs: f.duration_ms ?? null,
     }));
+  return { skip: null, jobs, refused };
+}
+
+/**
+ * Every clip in one show that still needs a rendition.
+ *
+ * @param {object|null} sidecar - the show's parsed concert-media.json
+ * @param {string[]} webDirEntries - what `.web` already holds
+ */
+function pendingInShow(sidecar, webDirEntries) {
+  return showPlan(sidecar, webDirEntries).jobs;
 }
 
 /**
@@ -293,6 +378,10 @@ module.exports = {
   encoderArgs,
   ffmpegArgs,
   pendingInShow,
+  showPlan,
+  entryNameProblem,
+  encodeTimeLimitMs,
+  PROBE_TIMEOUT_MS,
   isAbandonedPart,
   partNameFor,
 };

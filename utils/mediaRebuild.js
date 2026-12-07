@@ -115,6 +115,9 @@ const numberOrAbsent = (v) => v === undefined || v === null
   || (typeof v === 'number' && Number.isFinite(v));
 
 function entryProblem(f) {
+  // A null in `files` is one stray comma's worth of hand edit, and reading
+  // `.name` off it threw out of the whole plan (THO-1101).
+  if (f === null || typeof f !== 'object' || Array.isArray(f)) return 'entry is not an object';
   if (typeof f.name !== 'string' || f.name.trim() === '') return 'name is not a non-empty string';
   if (f.kind !== 'PHOTO' && f.kind !== 'VIDEO') return `kind is ${JSON.stringify(f.kind)}, not PHOTO or VIDEO`;
   if (typeof f.bytes !== 'number' || !Number.isFinite(f.bytes)) return 'bytes is not a finite number';
@@ -159,6 +162,16 @@ function planRebuild({ sidecars, filesOnDisk, attendanceIds, bandIds = null }) {
   const unknownBands = [];
 
   for (const { relDir, data } of sidecars) {
+    // Before anything reads `files` (THO-1101). A sidecar without the array
+    // threw on `.length` below and stopped the plan, leaving every show after
+    // it in walk order unindexed, on restore day. With no list there is
+    // nothing to index and nothing to call unlisted, so the show is reported
+    // once and left alone.
+    if (!Array.isArray(data.files)) {
+      malformedEntries.push({ relDir, name: null, reason: 'files is not an array' });
+      continue;
+    }
+
     // relDir is '<user_id>/<show folder>'. If the folder's owner and the
     // sidecar's own user_id disagree, the archive is internally inconsistent
     // and neither value is safe to trust for an attendance lookup.
@@ -192,7 +205,7 @@ function planRebuild({ sidecars, filesOnDisk, attendanceIds, bandIds = null }) {
       // send the operator looking for the wrong thing.
       const problem = entryProblem(f);
       if (problem) {
-        malformedEntries.push({ relDir, name: f.name, reason: problem });
+        malformedEntries.push({ relDir, name: f?.name ?? null, reason: problem });
         continue;
       }
       if (!present.has(f.name)) {
@@ -239,7 +252,7 @@ function planRebuild({ sidecars, filesOnDisk, attendanceIds, bandIds = null }) {
     // Listed by name regardless of whether the entry validated: a file a
     // malformed entry names is accounted for, and reporting it a second time
     // as unlisted would be two complaints about one problem.
-    const listed = new Set(data.files.map((f) => f.name));
+    const listed = new Set(data.files.map((f) => f?.name));
     for (const name of present) {
       if (name === SIDECAR_NAME || listed.has(name)) continue;
       // A photo that is safely backed up and completely invisible in the app.

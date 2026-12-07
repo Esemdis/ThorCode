@@ -37,7 +37,6 @@
  */
 
 const path = require('node:path');
-const { spawn } = require('node:child_process');
 const {
   access, readdir, readFile, mkdir, rename, unlink, stat, writeFile,
 } = require('node:fs/promises');
@@ -49,8 +48,10 @@ const { archiveStatus } = require('../../utils/mediaHealth');
 const { readSidecar } = require('../../utils/mediaSidecar');
 const {
   ffmpegArgs, probeArgs, parseProbe, targetSize,
-  pendingInShow, isAbandonedPart, partNameFor, FAILED_SUFFIX,
+  showPlan, isAbandonedPart, partNameFor, FAILED_SUFFIX,
+  PROBE_TIMEOUT_MS, encodeTimeLimitMs,
 } = require('../../utils/renditionPlan');
+const { runChild } = require('../../utils/renditionRun');
 const { playableFor } = require('../../utils/mediaRenditions');
 const {
   clipFiles, parseClipRequest, planClips, stalePublicTemps,
@@ -76,6 +77,12 @@ const VCODEC = process.env.RENDITION_VCODEC || 'libx264';
 const PRESET = process.env.RENDITION_PRESET || null;
 const INTERVAL = Number(process.env.RENDITION_INTERVAL_SECONDS || 300);
 const CLIP_POLL = Number(process.env.RENDITION_CLIP_POLL_SECONDS || 5);
+// Replaces the encode time limit worked out from each clip's length (see
+// encodeTimeLimitMs), for a box whose encoder is slower than that assumes.
+// Unset, or anything but a positive number, keeps the worked-out limit.
+const TIMEOUT_MINUTES = process.env.RENDITION_TIMEOUT_MINUTES
+  ? Number(process.env.RENDITION_TIMEOUT_MINUTES) : null;
+const encodeLimit = (durationMs) => encodeTimeLimitMs(durationMs, { overrideMinutes: TIMEOUT_MINUTES });
 
 const log = (...m) => console.log(`[rendition] ${m.join(' ')}`);
 const warn = (...m) => console.warn(`[rendition] ${m.join(' ')}`);
@@ -124,25 +131,12 @@ async function showDirs() {
   return found;
 }
 
-/** Run a child process, resolving with its stdout. Rejects with its stderr. */
-function run(bin, argv, { wantStdout = false } = {}) {
-  return new Promise((resolve, reject) => {
-    child = spawn(bin, argv, { stdio: ['ignore', wantStdout ? 'pipe' : 'ignore', 'pipe'] });
-    let out = '';
-    let stderr = '';
-    if (wantStdout) child.stdout.on('data', (d) => { out += d.toString(); });
-    // Bounded: a failing encode can produce megabytes of the same line, and the
-    // first part is what says why.
-    child.stderr.on('data', (d) => { if (stderr.length < 4000) stderr += d.toString(); });
-    child.on('error', (err) => { child = null; reject(err); });
-    child.on('close', (code, signal) => {
-      child = null;
-      if (code === 0) return resolve(out);
-      return reject(new Error(signal
-        ? `${path.basename(bin)} killed by ${signal}`
-        : `${path.basename(bin)} exited ${code}: ${stderr.trim().split('\n').slice(-3).join(' / ') || 'no output'}`));
-    });
-  });
+/**
+ * Run a child process, resolving with its stdout. Rejects with its stderr, or
+ * when it runs past `timeoutMs` (THO-1101; see utils/renditionRun.js).
+ */
+function run(bin, argv, { wantStdout = false, timeoutMs = null } = {}) {
+  return runChild(bin, argv, { wantStdout, timeoutMs, onChild: (c) => { child = c; } });
 }
 
 /**
@@ -154,11 +148,15 @@ function run(bin, argv, { wantStdout = false } = {}) {
  * which has to be tone-mapped or the rendition comes out washed-out and grey.
  */
 async function probe(input) {
-  return parseProbe(await run(FFPROBE, probeArgs(input), { wantStdout: true }));
+  return parseProbe(await run(FFPROBE, probeArgs(input), { wantStdout: true, timeoutMs: PROBE_TIMEOUT_MS }));
 }
 
-/** Run ffmpeg once. Resolves on success, rejects with stderr on failure. */
-const runFfmpeg = (ffArgs) => run(FFMPEG, ffArgs);
+/**
+ * Run ffmpeg once. Resolves on success, rejects with stderr on failure or with
+ * "timed out" past `timeoutMs`, which encode and cutClip turn into a .failed
+ * marker like any other refusal.
+ */
+const runFfmpeg = (ffArgs, timeoutMs) => run(FFMPEG, ffArgs, { timeoutMs });
 
 /**
  * Encode one clip into its show's `.web`.
@@ -168,7 +166,15 @@ const runFfmpeg = (ffArgs) => run(FFMPEG, ffArgs);
  */
 async function encode(show, job) {
   const webDir = path.join(show.abs, WEB_DIR);
-  const input = path.join(show.abs, job.name);
+  const input = path.resolve(show.abs, job.name);
+  // showPlan already refused any name that could leave the folder; this is the
+  // second lock on the same door (THO-1101), because what is at stake is a
+  // read of another show's file and writes outside this one's `.web`. No
+  // marker: the marker's own path is built from the same name.
+  if (!input.startsWith(path.resolve(show.abs) + path.sep)) {
+    warn(`${show.label}: refusing ${JSON.stringify(job.name)}, which resolves outside the show folder`);
+    return { ok: false };
+  }
   const target = path.join(webDir, job.output);
   const part = path.join(webDir, partNameFor(job.output));
 
@@ -195,7 +201,7 @@ async function encode(show, job) {
       maxrateMbps: MAXRATE,
       vcodec: VCODEC,
       preset: PRESET,
-    }));
+    }), encodeLimit(job.durationMs));
   } catch (err) {
     await unlink(part).catch(() => {});
     // Not marked as failed when we are the reason it stopped. A killed encode is
@@ -267,6 +273,9 @@ async function cutClip(job) {
   // name the file ffmpeg actually read.
   let input;
   try {
+    // A cut to the end has no length here, so ffmpeg reads to the end and the
+    // encode gets the unknown-length limit (THO-1101).
+    const cutLength = job.end_ms == null ? null : job.end_ms - job.start_ms;
     ({ absPath: input } = await playableFor(resolveArchivePath(job.rel_path), 'VIDEO'));
     const source = await probe(input);
     if (!source) throw new Error('ffprobe found no usable video stream');
@@ -280,8 +289,8 @@ async function cutClip(job) {
       vcodec: VCODEC,
       preset: PRESET,
       startMs: job.start_ms,
-      durationMs: job.end_ms == null ? null : job.end_ms - job.start_ms,
-    }));
+      durationMs: cutLength,
+    }), encodeLimit(cutLength));
   } catch (err) {
     await unlink(files.part).catch(() => {});
     // As with a rendition: a cut we stopped is unfinished, not broken.
@@ -398,7 +407,19 @@ async function pass() {
       continue;
     }
 
-    const jobs = pendingInShow(sidecar, await filesIn(path.join(show.abs, WEB_DIR)));
+    const plan = showPlan(sidecar, await filesIn(path.join(show.abs, WEB_DIR)));
+    if (plan.skip) {
+      // Like an unreadable sidecar, and for the same reason (THO-1101): this
+      // used to throw out of the pass, and every show after it went without.
+      warn(`${show.label}: sidecar malformed, skipping — ${plan.skip}`);
+      continue;
+    }
+    // JSON.stringify so a name carrying a newline or a NUL cannot forge or
+    // break a log line.
+    for (const { name, reason } of plan.refused) {
+      warn(`${show.label}: refusing ${JSON.stringify(name)} — ${reason}`);
+    }
+    const { jobs } = plan;
     pending += jobs.length;
 
     for (const job of jobs) {
@@ -446,7 +467,8 @@ async function main() {
     return;
   }
   log(`archive ${archiveRoot()}, ${VCODEC} at ${HEIGHT}p, quality ${CRF}, ceiling ${MAXRATE} Mbit/s,`
-    + ` clips checked every ${CLIP_POLL}s`);
+    + ` clips checked every ${CLIP_POLL}s,`
+    + ` encode limit ${TIMEOUT_MINUTES > 0 ? `${TIMEOUT_MINUTES} min` : 'from each clip\'s length'}`);
 
   if (dryRun || once) { await pass(); return; }
 
