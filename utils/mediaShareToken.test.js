@@ -1,5 +1,7 @@
 import { describe, it, expect } from 'vitest';
-import { generateShareToken, shareUrl, shareExpiry, isActiveShareLink, TTL_MS } from './mediaShareToken.js';
+import {
+  generateShareToken, isShareTokenShape, SHARE_TOKEN_LENGTH, shareUrl, shareExpiry, isActiveShareLink, TTL_MS,
+} from './mediaShareToken.js';
 
 describe('generateShareToken', () => {
   it('is long enough that it cannot be guessed', () => {
@@ -15,6 +17,32 @@ describe('generateShareToken', () => {
   it('never hands out the same token twice', () => {
     const seen = new Set(Array.from({ length: 500 }, () => generateShareToken()));
     expect(seen.size).toBe(500);
+  });
+});
+
+describe('isShareTokenShape', () => {
+  it('accepts only the shape generateShareToken makes', () => {
+    for (let i = 0; i < 50; i++) expect(isShareTokenShape(generateShareToken())).toBe(true);
+    expect(SHARE_TOKEN_LENGTH).toBe(32);
+
+    const good = generateShareToken();
+    // A NUL byte is the one that mattered: Postgres refuses it in a text
+    // value, so it reached the share lookup as a 500 rather than a miss.
+    expect(isShareTokenShape('\0')).toBe(false);
+    expect(isShareTokenShape(`${good.slice(0, 16)}\0${good.slice(17)}`)).toBe(false);
+    expect(isShareTokenShape(good.slice(0, 31))).toBe(false);
+    expect(isShareTokenShape(`${good}A`)).toBe(false);
+    // Plain base64's two extra characters, its padding, and a newline.
+    expect(isShareTokenShape(`${good.slice(0, 31)}+`)).toBe(false);
+    expect(isShareTokenShape(`${good.slice(0, 31)}/`)).toBe(false);
+    expect(isShareTokenShape(`${good.slice(0, 31)}=`)).toBe(false);
+    expect(isShareTokenShape(`${good.slice(0, 31)}\n`)).toBe(false);
+    // Express hands a repeated query value over as an array; String() of a
+    // one-element array is the element, so the type is checked, not coerced.
+    expect(isShareTokenShape([good])).toBe(false);
+    expect(isShareTokenShape(undefined)).toBe(false);
+    expect(isShareTokenShape(null)).toBe(false);
+    expect(isShareTokenShape(12345)).toBe(false);
   });
 });
 

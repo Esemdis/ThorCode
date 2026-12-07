@@ -14,7 +14,7 @@ const auth = require('../../../auth/verifyJWT');
 const roleCheck = require('../../../middlewares/roleCheck');
 const prisma = require('../../../prisma/client');
 const {
-  fail, badRequest, notFound, forbidden, success,
+  fail, badRequest, notFound, success,
 } = require('../../../utils/apiResponse');
 const { serialise } = require('../../../utils/serialQueue');
 const { generateShareToken, shareExpiry, shareUrl } = require('../../../utils/mediaShareToken');
@@ -33,7 +33,9 @@ async function ownedMediaForShare(req, res) {
     include: withOwner,
   });
   if (!row) { notFound(res, 'Media not found'); return null; }
-  if (row.attendance_rel.wishlist_rel.user_id !== req.user.id) { forbidden(res, 'Forbidden'); return null; }
+  // Not found for somebody else's as for one that does not exist: which media
+  // ids exist is not the caller's to learn.
+  if (row.attendance_rel.wishlist_rel.user_id !== req.user.id) { notFound(res, 'Media not found'); return null; }
   return row;
 }
 

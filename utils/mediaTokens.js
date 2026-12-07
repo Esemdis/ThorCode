@@ -29,6 +29,10 @@ const EXPIRY_STEP_SECONDS = 60 * 60;
 
 const MEDIA_PATH = '/data/concerts/media';
 
+// The copies a token can open, named after the byte routes that serve them.
+// `view` is the display copy; a video's poster is served at `thumb`.
+const MEDIA_COPIES = Object.freeze(['file', 'play', 'thumb', 'view']);
+
 function mediaSecret(override) {
   const secret = override ?? process.env.MEDIA_URL_SECRET;
   if (!secret) throw new Error('MEDIA_URL_SECRET is not set');
@@ -39,17 +43,23 @@ const sign = (payload, secret) =>
   crypto.createHmac('sha256', secret).update(payload).digest('base64url');
 
 /**
- * @param {{ mediaId: number, userId: string, secret?: string, now?: number }} args
- *   `now` is seconds since the epoch, injectable so the tests can pin it.
+ * @param {{ mediaId: number, userId: string, copy: string, secret?: string, now?: number }} args
+ *   `copy` is one of MEDIA_COPIES. `now` is seconds since the epoch, injectable
+ *   so the tests can pin it.
  * @returns {string}
  */
-function signMediaToken({ mediaId, userId, secret, now = Math.floor(Date.now() / 1000) }) {
+function signMediaToken({
+  mediaId, userId, copy, secret, now = Math.floor(Date.now() / 1000),
+}) {
   if (typeof userId !== 'string') throw new Error('userId must be a string');
+  if (!MEDIA_COPIES.includes(copy)) throw new Error(`Unknown media copy: ${copy}`);
   const key = mediaSecret(secret);
   const expires = (Math.floor(now / EXPIRY_STEP_SECONDS) + 1) * EXPIRY_STEP_SECONDS
     + MEDIA_TOKEN_TTL_SECONDS;
+  // Built as a literal in a fixed key order, so the same file, user, copy and
+  // hour always serialise to the same bytes and the URL cache above holds.
   const payload = Buffer
-    .from(JSON.stringify({ m: mediaId, u: userId, e: expires }))
+    .from(JSON.stringify({ m: mediaId, u: userId, c: copy, e: expires }))
     .toString('base64url');
   return `${payload}.${sign(payload, key)}`;
 }
@@ -63,7 +73,7 @@ function signMediaToken({ mediaId, userId, secret, now = Math.floor(Date.now() /
  * Returns a reason rather than throwing so the route can log which check failed
  * while telling the client only that it was refused.
  */
-function verifyMediaToken(token, { mediaId, secret, now } = {}) {
+function verifyMediaToken(token, { mediaId, copy, secret, now } = {}) {
   // Coerce now to current time if null or non-numeric, since null disables expiry
   // and a string expiry would coerce and pass the comparison.
   const timestamp = typeof now === 'number' ? now : Math.floor(Date.now() / 1000);
@@ -98,14 +108,22 @@ function verifyMediaToken(token, { mediaId, secret, now } = {}) {
   // A validly-signed payload is still untrusted input. Every field here feeds an
   // authorisation decision, so validate the shape: m and e must be numbers, u must
   // be a string. This also prevents undefined userId and non-numeric expiry coercion.
+  // c must be a string too: a token minted before copies were signed has none,
+  // and is refused rather than read as good for every copy.
   if (typeof claims !== 'object' || claims === null
       || typeof claims.m !== 'number'
       || typeof claims.e !== 'number'
-      || typeof claims.u !== 'string') {
+      || typeof claims.u !== 'string'
+      || typeof claims.c !== 'string') {
     return { ok: false, reason: 'malformed' };
   }
 
   if (claims.m !== mediaId) return { ok: false, reason: 'mismatch' };
+  // The copy is inside the signature for the reason the media id is. One token
+  // used to go on all four URLs of a file, so the thumbnail URL a tile shows
+  // also opened the full-resolution original at /file: a cropped preview pasted
+  // into a chat handed over the archive master.
+  if (claims.c !== copy) return { ok: false, reason: 'copy' };
   if (!(claims.e > timestamp)) return { ok: false, reason: 'expired' };
   return { ok: true, userId: claims.u };
 }
@@ -117,7 +135,7 @@ function verifyMediaToken(token, { mediaId, secret, now } = {}) {
  * request: behind a proxy the request host is whatever the proxy passes along,
  * and the frontend is on a different origin entirely.
  */
-function mediaUrls(baseUrl, mediaId, token) {
+function mediaUrls(baseUrl, mediaId, tokenFor) {
   if (!baseUrl) throw new Error('No public base URL configured (CALLBACK_URL)');
   const base = String(baseUrl).replace(/\/+$/, '');
 
@@ -138,19 +156,22 @@ function mediaUrls(baseUrl, mediaId, token) {
   }
 
   const id = encodeURIComponent(mediaId);
-  const q = `?t=${encodeURIComponent(token)}`;
+  // Each URL carries the token for its own copy; see verifyMediaToken.
+  const url = (copy) => `${base}${MEDIA_PATH}/${id}/${copy}?t=${encodeURIComponent(tokenFor(copy))}`;
   return {
-    file: `${base}${MEDIA_PATH}/${id}/file${q}`,
-    thumb: `${base}${MEDIA_PATH}/${id}/thumb${q}`,
+    file: url('file'),
+    thumb: url('thumb'),
     // What a <video> should point at. `file` is the archive master and stays
     // the download; `play` is the same bytes until a rendition exists, and the
     // viewing copy afterwards, without the client having to know which.
-    play: `${base}${MEDIA_PATH}/${id}/play${q}`,
+    play: url('play'),
     // What the lightbox shows. For a photograph, a copy sized for a screen
     // rather than the phone's full-resolution original; for a video, exactly
     // what `play` serves.
-    view: `${base}${MEDIA_PATH}/${id}/view${q}`,
+    view: url('view'),
   };
 }
 
-module.exports = { MEDIA_TOKEN_TTL_SECONDS, signMediaToken, verifyMediaToken, mediaUrls };
+module.exports = {
+  MEDIA_TOKEN_TTL_SECONDS, MEDIA_COPIES, signMediaToken, verifyMediaToken, mediaUrls,
+};
