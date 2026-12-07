@@ -18,7 +18,10 @@
 
 const path = require('node:path');
 const { unlink } = require('node:fs/promises');
-const { resolveArchivePath, posterPath, webRenditionPath } = require('./mediaPaths');
+const {
+  resolveArchivePath, posterPath, webRenditionPath, thumbPath,
+} = require('./mediaPaths');
+const { displayPath } = require('./mediaThumbs');
 const { FAILED_SUFFIX } = require('./renditionPlan');
 const { updateSidecar, removeFile } = require('./mediaSidecar');
 const { removePublicCopies } = require('./mediaPublicCopy');
@@ -114,4 +117,40 @@ async function removeMediaFiles(rows, { update = updateSidecar } = {}) {
   };
 }
 
-module.exports = { removeMediaFiles };
+/**
+ * Remove the cached thumbnails and display copies of these files, unless
+ * another row still has the same bytes (they are keyed by checksum, so two
+ * uploads of one photograph share them).
+ *
+ * Moved here from utils/accountDeletion.js so the two DELETE routes take the
+ * copies as account deletion does (THO-1101): a deleted photo's thumbnail and
+ * display copy used to stay in cache/ for good, the display copy as big as a
+ * phone screen and nothing left to serve it to. Called after the rows are
+ * deleted, so the check sees only the rows that remain; an upload of the same
+ * bytes racing it costs that upload one re-render, nothing more.
+ *
+ * The cache is derived and may be deleted at any time, so a failure here is
+ * logged and nothing more: the files and rows are already gone, and failing
+ * the request over a cache would tell the caller a delete failed that did not.
+ *
+ * @param {object} prisma
+ * @param {Array<string|null|undefined>} sha256s - one per removed row; empty
+ *   and repeated ones are dropped
+ */
+async function removeDerivedCopies(prisma, sha256s) {
+  const wanted = [...new Set(sha256s.filter(Boolean))];
+  if (!wanted.length) return;
+  try {
+    const kept = new Set((await prisma.concertMedia.findMany({
+      where: { sha256: { in: wanted } },
+      select: { sha256: true },
+    })).map((r) => r.sha256));
+    for (const sha of wanted.filter((s) => !kept.has(s))) {
+      for (const file of [thumbPath(sha), displayPath(sha)]) await unlinkIfThere(file);
+    }
+  } catch (err) {
+    console.error('[media] could not remove cached copies of deleted media', err);
+  }
+}
+
+module.exports = { removeMediaFiles, removeDerivedCopies };

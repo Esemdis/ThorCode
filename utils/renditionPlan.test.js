@@ -2,6 +2,7 @@ import { describe, it, expect } from 'vitest';
 import {
   ffmpegArgs, probeArgs, parseProbe, targetSize, filterChain, hwaccelArgs, encoderArgs,
   pendingInShow, isAbandonedPart, partNameFor, FAILED_SUFFIX,
+  showPlan, entryNameProblem, encodeTimeLimitMs,
 } from './renditionPlan.js';
 
 const arg = (args, flag) => args[args.indexOf(flag) + 1];
@@ -344,5 +345,114 @@ describe('part files', () => {
     // Renamed into place on success, so the serving route — which decides on
     // existence alone — can never be handed a half-written file.
     expect(partNameFor('VID_1.mp4.mp4')).toBe('VID_1.mp4.mp4.part');
+  });
+});
+
+describe('showPlan (THO-1101)', () => {
+  const videoTho1101 = (name, over = {}) => ({ name, kind: 'VIDEO', bytes: 10, duration_ms: 60_000, ...over });
+  const sidecarTho1101 = (files) => ({ version: 1, concert_id: 8417, user_id: 'user-1', files });
+
+  it('skips a show whose files is [null], naming why', () => {
+    // This threw on `f.kind`, out of the pass, and every show after this one
+    // in walk order went without renditions on every pass.
+    const plan = showPlan(sidecarTho1101([videoTho1101('a.mp4'), null]), []);
+    expect(plan).toEqual({ skip: 'files holds an entry that is not an object', jobs: [], refused: [] });
+  });
+
+  it('skips a show whose entry is a string or an array, not only null', () => {
+    expect(showPlan(sidecarTho1101(['a.mp4']), []).skip).toBe('files holds an entry that is not an object');
+    expect(showPlan(sidecarTho1101([[videoTho1101('a.mp4')]]), []).skip).toBe('files holds an entry that is not an object');
+  });
+
+  it.each([['a string', 'a.mp4'], ['an object', { 'a.mp4': {} }], ['a number', 3]])(
+    'skips a show whose files is not an array (%s)',
+    (_label, files) => {
+      // A string has a .length, so the old guard let it through to .filter.
+      expect(showPlan(sidecarTho1101(files), [])).toEqual({ skip: 'files is not an array', jobs: [], refused: [] });
+    },
+  );
+
+  it('refuses a name with a path separator or .. rather than joining it', () => {
+    // Joined onto the show folder, `../x.mp4` read another show's file and
+    // wrote the rendition and its .failed marker outside this show's .web.
+    const names = ['../x.mp4', 'a/b.mp4', 'a\\b.mp4', '..'];
+    const plan = showPlan(sidecarTho1101(names.map((n) => videoTho1101(n))), []);
+
+    expect(plan.skip).toBeNull();
+    expect(plan.jobs).toEqual([]);
+    expect(plan.refused.map((r) => r.name)).toEqual(names);
+    expect(plan.refused.every((r) => typeof r.reason === 'string' && r.reason)).toBe(true);
+  });
+
+  it('still plans the safe clips beside a refused one', () => {
+    const plan = showPlan(sidecarTho1101([
+      videoTho1101('../escape.mp4'),
+      videoTho1101('VID_1.mp4', { duration_ms: 90_000 }),
+      { name: 'IMG_1.jpg', kind: 'PHOTO' },
+    ]), []);
+
+    expect(plan.jobs).toEqual([{
+      name: 'VID_1.mp4', output: 'VID_1.mp4.mp4', marker: `VID_1.mp4.mp4${FAILED_SUFFIX}`, bytes: 10, durationMs: 90_000,
+    }]);
+    expect(plan.refused).toEqual([{ name: '../escape.mp4', reason: 'name contains a path separator' }]);
+  });
+
+  it('pendingInShow never throws on a malformed sidecar', () => {
+    for (const files of [[null], [undefined], 'x', 5, {}, [1], [[]], [true]]) {
+      expect(() => pendingInShow(sidecarTho1101(files), [])).not.toThrow();
+      expect(pendingInShow(sidecarTho1101(files), [])).toEqual([]);
+    }
+    expect(pendingInShow(null, [])).toEqual([]);
+    expect(pendingInShow({}, [])).toEqual([]);
+  });
+
+  it('plans nothing and skips nothing for a show with no sidecar', () => {
+    expect(showPlan(null, [])).toEqual({ skip: null, jobs: [], refused: [] });
+  });
+});
+
+describe('entryNameProblem (THO-1101)', () => {
+  it.each([
+    ['.', 'name is "."'],
+    ['a/b.mp4', 'name contains a path separator'],
+    ['a\\b.mp4', 'name contains a path separator'],
+    ['a\0b.mp4', 'name contains a NUL byte'],
+    ['..', 'name contains ".."'],
+    // A substring rather than a segment, as the ticket asks: the cost is a
+    // real file named like this losing its rendition, with a log line.
+    ['a..b.mp4', 'name contains ".."'],
+    ['', 'name is not a non-empty string'],
+  ])('refuses %j', (name, reason) => {
+    expect(entryNameProblem(name)).toBe(reason);
+  });
+
+  it('accepts the names the upload route writes, spaces and dots included', () => {
+    for (const name of ['VID_20260612_211503.mp4', 'IMG 1 (2).mov', '.hidden.mp4', 'a.b.c.mp4']) {
+      expect(entryNameProblem(name)).toBeNull();
+    }
+  });
+});
+
+describe('encodeTimeLimitMs (THO-1101)', () => {
+  const minute = 60_000;
+
+  it("encodeTimeLimitMs scales with the clip's duration and has a floor and a fallback", () => {
+    // Six times the clip: a tone-mapped 4K CPU encode can run under real time.
+    expect(encodeTimeLimitMs(20 * minute)).toBe(120 * minute);
+    // The floor, so a short clip on a busy box is not cut off.
+    expect(encodeTimeLimitMs(30_000)).toBe(30 * minute);
+    // No duration in the sidecar, or a cut that runs to the end.
+    expect(encodeTimeLimitMs(null)).toBe(120 * minute);
+    expect(encodeTimeLimitMs(undefined)).toBe(120 * minute);
+    expect(encodeTimeLimitMs(0)).toBe(120 * minute);
+    expect(encodeTimeLimitMs(Number.NaN)).toBe(120 * minute);
+  });
+
+  it('takes RENDITION_TIMEOUT_MINUTES over the worked-out limit only when it is a positive number', () => {
+    expect(encodeTimeLimitMs(20 * minute, { overrideMinutes: 45 })).toBe(45 * minute);
+    expect(encodeTimeLimitMs(null, { overrideMinutes: 300 })).toBe(300 * minute);
+    for (const bad of [null, 0, -5, Number.NaN]) {
+      expect(encodeTimeLimitMs(20 * minute, { overrideMinutes: bad })).toBe(120 * minute);
+    }
   });
 });
