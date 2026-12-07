@@ -9,6 +9,7 @@ import { createHash } from 'node:crypto';
 import { createRequire } from 'node:module';
 import { buildApp, authHeader, installFakePrisma, routeManifest } from '../../test/routeApp.js';
 import { signMediaToken, verifyMediaToken as verifyMediaTokenTho917 } from '../../utils/mediaTokens.js';
+import { generateShareToken } from '../../utils/mediaShareToken.js';
 import {
   buildExif, jpegWithExif, jpegWithGpsTho894, mp4WithLocationTho894,
 } from '../../test/exifFixture.js';
@@ -203,11 +204,14 @@ describe('POST /attendances/:id/media', () => {
   it('refuses an attendance that belongs to someone else', async () => {
     // Attendance carries the owner. Without this check, knowing an integer is
     // enough to write into another account's archive.
-    await request(app())
+    // Not found, with the body a missing one gets: a 403 told the caller the
+    // id exists and is somebody else's.
+    const res = await request(app())
       .post('/data/concerts/attendances/1/media')
       .set(...authHeader({ id: 'someone-else', role: 'ADMIN' }))
       .attach('files', jpeg(), 'IMG_1.jpg')
-      .expect(403);
+      .expect(404);
+    expect(res.body).toEqual({ success: false, error: 'Attendance not found' });
   });
 
   // THO-823: a move takes this show's lock and changes its concert. An upload
@@ -1029,11 +1033,14 @@ describe('POST /attendances/:id/lineup', () => {
   });
 
   it('refuses a show that is not the caller\'s', async () => {
-    await request(app())
+    // Not found, with the body a missing one gets: a 403 told the caller the
+    // id exists and is somebody else's.
+    const res = await request(app())
       .post('/data/concerts/attendances/1/lineup')
       .set(...authHeader({ id: 'someone-else', role: 'ADMIN' }))
       .send({ name: 'Svalbard' })
-      .expect(403);
+      .expect(404);
+    expect(res.body).toEqual({ success: false, error: 'Attendance not found' });
   });
 
   it('stores the cleaned name, not the scraper\'s spelling of it', async () => {
@@ -1742,10 +1749,13 @@ describe('GET /attendances/:id/media', () => {
   });
 
   it('refuses a show that is not the caller\'s', async () => {
-    await request(app())
+    // Not found, with the body a missing one gets: a 403 told the caller the
+    // id exists and is somebody else's.
+    const res = await request(app())
       .get('/data/concerts/attendances/1/media')
       .set(...authHeader({ id: 'someone-else' }))
-      .expect(403);
+      .expect(404);
+    expect(res.body).toEqual({ success: false, error: 'Attendance not found' });
   });
 
   it('names the show, so the upload dialog can say which stage a file goes to', async () => {
@@ -1978,7 +1988,7 @@ describe('GET /attendances/media (THO-917)', () => {
     const { thumb } = res.body.data.attendances['1'].files[0];
     expect(thumb).toMatch(/^https:\/\/api\.example\.com\/data\/concerts\/media\/10\/thumb\?t=/);
     const token = new URL(thumb).searchParams.get('t');
-    expect(verifyMediaTokenTho917(token, { mediaId: 10 })).toEqual({ ok: true, userId: 'user-1' });
+    expect(verifyMediaTokenTho917(token, { mediaId: 10, copy: 'thumb' })).toEqual({ ok: true, userId: 'user-1' });
   });
 
   it('orders files by taken-at, nulls last, and keeps that order within each night', async () => {
@@ -2042,11 +2052,13 @@ describe('PATCH /media', () => {
       { id: 5, attendance_id: 1, rel_path: 'x/y/z.jpg', filename: 'z.jpg',
         attendance_rel: { wishlist_rel: { user_id: 'someone-else' }, concert_rel: { bands: [] } } },
     ]);
-    await request(app())
+    const res = await request(app())
       .patch('/data/concerts/media')
       .set(...authHeader({ id: 'user-1' }))
       .send({ ids: [5], caption: 'nope' })
-      .expect(403);
+      .expect(404);
+    // The body a missing id gets, so the two cannot be told apart.
+    expect(res.body).toEqual({ success: false, error: 'Some media not found' });
   });
 
   it('refuses everything when only the second of two rows belongs to someone else', async () => {
@@ -2066,7 +2078,7 @@ describe('PATCH /media', () => {
       .patch('/data/concerts/media')
       .set(...authHeader({ id: 'user-1' }))
       .send({ ids: [5, 6], caption: 'nope' })
-      .expect(403);
+      .expect(404);
 
     expect(prisma.concertMedia.update).not.toHaveBeenCalled();
   });
@@ -3295,7 +3307,8 @@ describe('DELETE /media', () => {
       mediaRow(3, 2, alcest, 'IMG_3.jpg', { attendance_rel: { wishlist_rel: { user_id: 'someone-else' } } }),
     ]);
 
-    await remove({ ids: [1, 3] }).expect(403);
+    const res = await remove({ ids: [1, 3] }).expect(404);
+    expect(res.body).toEqual({ success: false, error: 'Some media not found' });
 
     expect(prisma.concertMedia.deleteMany).not.toHaveBeenCalled();
     expect(await photosIn(gojira)).toEqual(['IMG_1.jpg', 'IMG_2.jpg']);
@@ -3447,7 +3460,7 @@ describe('GET /media/:id/file', () => {
     // No Authorization header anywhere in this test, on purpose. That is the
     // whole reason the token exists.
     await uploadOne();
-    const t = signMediaToken({ mediaId: 1, userId: 'user-1' });
+    const t = signMediaToken({ mediaId: 1, userId: 'user-1', copy: 'file' });
     const res = await request(app()).get(`/data/concerts/media/1/file?t=${t}`).expect(200);
     expect(res.headers['content-type']).toMatch(/image\/jpeg/);
   });
@@ -3459,19 +3472,29 @@ describe('GET /media/:id/file', () => {
 
   it('refuses a token minted for a different file', async () => {
     await uploadOne();
-    const t = signMediaToken({ mediaId: 999, userId: 'user-1' });
+    const t = signMediaToken({ mediaId: 999, userId: 'user-1', copy: 'file' });
+    await request(app()).get(`/data/concerts/media/1/file?t=${t}`).expect(401);
+  });
+
+  it('refuses a thumbnail token on /file', async () => {
+    // One token used to go on all four URLs, so the thumbnail a tile shows
+    // opened the archive master here (THO-1100).
+    await uploadOne();
+    const t = signMediaToken({ mediaId: 1, userId: 'user-1', copy: 'thumb' });
     await request(app()).get(`/data/concerts/media/1/file?t=${t}`).expect(401);
   });
 
   it('refuses a token whose user no longer owns the file', async () => {
     await uploadOne();
-    const t = signMediaToken({ mediaId: 1, userId: 'someone-else' });
-    await request(app()).get(`/data/concerts/media/1/file?t=${t}`).expect(403);
+    const t = signMediaToken({ mediaId: 1, userId: 'someone-else', copy: 'file' });
+    // 404 as for a row that is gone: that the file exists, under another
+    // owner now, is not the token holder's to learn.
+    await request(app()).get(`/data/concerts/media/1/file?t=${t}`).expect(404);
   });
 
   it('answers a range request with a partial body, so video can seek', async () => {
     await uploadOne();
-    const t = signMediaToken({ mediaId: 1, userId: 'user-1' });
+    const t = signMediaToken({ mediaId: 1, userId: 'user-1', copy: 'file' });
     const res = await request(app())
       .get(`/data/concerts/media/1/file?t=${t}`)
       .set('Range', 'bytes=0-9')
@@ -3483,7 +3506,7 @@ describe('GET /media/:id/file', () => {
     // The app is on another origin, where <a download> is ignored, so a plain
     // link to /file navigated the app away to the photograph.
     await uploadOne();
-    const t = signMediaToken({ mediaId: 1, userId: 'user-1' });
+    const t = signMediaToken({ mediaId: 1, userId: 'user-1', copy: 'file' });
     const res = await request(app()).get(`/data/concerts/media/1/file?t=${t}&download=1`).expect(200);
     // content-disposition 2.x (express 5.2+) drops the quotes around a plain-token filename; 1.x always quoted it. Accept both.
     expect(res.headers['content-disposition']).toMatch(/^attachment; filename="?IMG_1\.jpg"?$/);
@@ -3492,14 +3515,14 @@ describe('GET /media/:id/file', () => {
 
   it('serves the file inline otherwise', async () => {
     await uploadOne();
-    const t = signMediaToken({ mediaId: 1, userId: 'user-1' });
+    const t = signMediaToken({ mediaId: 1, userId: 'user-1', copy: 'file' });
     const res = await request(app()).get(`/data/concerts/media/1/file?t=${t}`).expect(200);
     expect(res.headers['content-disposition']).toBeUndefined();
   });
 
   it('downloads only the master: the viewing copies ignore the flag', async () => {
     await uploadOne();
-    const t = signMediaToken({ mediaId: 1, userId: 'user-1' });
+    const t = signMediaToken({ mediaId: 1, userId: 'user-1', copy: 'play' });
     const res = await request(app()).get(`/data/concerts/media/1/play?t=${t}&download=1`).expect(200);
     expect(res.headers['content-disposition']).toBeUndefined();
   });
@@ -3517,7 +3540,7 @@ describe('a byte route answering 404', () => {
       attendance_rel: { wishlist_rel: { user_id: 'user-1' } },
     }));
 
-    const token = signMediaToken({ mediaId: 5, userId: 'user-1' });
+    const token = signMediaToken({ mediaId: 5, userId: 'user-1', copy: 'file' });
     const res = await request(app())
       .get(`/data/concerts/media/5/file?t=${encodeURIComponent(token)}`)
       .expect(404);
@@ -3547,13 +3570,13 @@ describe('GET /media/:id/play', () => {
     return join(root, 'archive', 'user-1', '2026-06-12 Oslo - Gojira');
   };
 
-  const tok = () => signMediaToken({ mediaId: 1, userId: 'user-1' });
+  const tok = (copy) => signMediaToken({ mediaId: 1, userId: 'user-1', copy });
 
   it('serves the original when no rendition has been made yet', async () => {
     // Which is what happened before renditions existed at all. A missing one is
     // an ordinary state, not a failure.
     await uploadClip();
-    const res = await bytesOf(request(app()).get(`/data/concerts/media/1/play?t=${tok()}`)).expect(200);
+    const res = await bytesOf(request(app()).get(`/data/concerts/media/1/play?t=${tok('play')}`)).expect(200);
     expect(res.body).toBe('original bytes');
   });
 
@@ -3562,7 +3585,7 @@ describe('GET /media/:id/play', () => {
     await mkdir(join(dir, '.web'), { recursive: true });
     await writeFile(join(dir, '.web', 'VID_1.mp4.mp4'), 'rendition bytes');
 
-    const res = await bytesOf(request(app()).get(`/data/concerts/media/1/play?t=${tok()}`)).expect(200);
+    const res = await bytesOf(request(app()).get(`/data/concerts/media/1/play?t=${tok('play')}`)).expect(200);
     expect(res.body).toBe('rendition bytes');
     // Not mime-types' application/mp4, which a browser tab opened straight on
     // a share link can offer as a download instead of playing.
@@ -3575,7 +3598,7 @@ describe('GET /media/:id/play', () => {
     await mkdir(join(dir, '.web'), { recursive: true });
     await writeFile(join(dir, '.web', 'VID_1.mp4.mp4'), 'rendition bytes');
 
-    const res = await bytesOf(request(app()).get(`/data/concerts/media/1/file?t=${tok()}`)).expect(200);
+    const res = await bytesOf(request(app()).get(`/data/concerts/media/1/file?t=${tok('file')}`)).expect(200);
     expect(res.body).toBe('original bytes');
   });
 
@@ -3584,7 +3607,7 @@ describe('GET /media/:id/play', () => {
     // clip, so an immutable original would hide the rendition behind a cache
     // entry nothing can invalidate.
     await uploadClip();
-    const res = await request(app()).get(`/data/concerts/media/1/play?t=${tok()}`).expect(200);
+    const res = await request(app()).get(`/data/concerts/media/1/play?t=${tok('play')}`).expect(200);
     expect(res.headers['cache-control']).toBe('private, max-age=300');
   });
 
@@ -3593,7 +3616,7 @@ describe('GET /media/:id/play', () => {
     await mkdir(join(dir, '.web'), { recursive: true });
     await writeFile(join(dir, '.web', 'VID_1.mp4.mp4'), 'rendition bytes');
 
-    const res = await request(app()).get(`/data/concerts/media/1/play?t=${tok()}`).expect(200);
+    const res = await request(app()).get(`/data/concerts/media/1/play?t=${tok('play')}`).expect(200);
     expect(res.headers['cache-control']).toMatch(/immutable/);
   });
 
@@ -3609,7 +3632,7 @@ describe('GET /media/:id/play', () => {
       attendance_rel: { wishlist_rel: { user_id: 'user-1' } },
     }));
 
-    const res = await request(app()).get(`/data/concerts/media/1/play?t=${tok()}`).expect(200);
+    const res = await request(app()).get(`/data/concerts/media/1/play?t=${tok('play')}`).expect(200);
     expect(res.headers['content-type']).toMatch(/image\/jpeg/);
     // And it is cached as hard as /file is: a photograph has no better copy
     // coming.
@@ -3618,7 +3641,7 @@ describe('GET /media/:id/play', () => {
 
   it('carries its own auth and refuses a token for another file', async () => {
     await uploadClip();
-    const t = signMediaToken({ mediaId: 999, userId: 'user-1' });
+    const t = signMediaToken({ mediaId: 999, userId: 'user-1', copy: 'play' });
     await request(app()).get(`/data/concerts/media/1/play?t=${t}`).expect(401);
   });
 });
@@ -3641,7 +3664,7 @@ describe('GET /media/:id/thumb', () => {
       attendance_rel: { wishlist_rel: { user_id: 'user-1' } },
     }));
 
-    const t = signMediaToken({ mediaId: 1, userId: 'user-1' });
+    const t = signMediaToken({ mediaId: 1, userId: 'user-1', copy: 'thumb' });
     const res = await request(app()).get(`/data/concerts/media/1/thumb?t=${t}`).expect(200);
     expect(res.headers['content-type']).toMatch(/image\/webp/);
     // The owner's thumbnails stay cached for good; only an album link's are
@@ -3671,7 +3694,7 @@ describe('GET /media/:id/thumb', () => {
       attendance_rel: { wishlist_rel: { user_id: 'user-1' } },
     }));
 
-    const t = signMediaToken({ mediaId: 1, userId: 'user-1' });
+    const t = signMediaToken({ mediaId: 1, userId: 'user-1', copy: 'thumb' });
     const res = await request(app()).get(`/data/concerts/media/1/thumb?t=${t}`).expect(200);
     expect(res.headers['content-type']).toMatch(/image\/webp/);
   });
@@ -3691,7 +3714,7 @@ describe('GET /media/:id/thumb', () => {
       attendance_rel: { wishlist_rel: { user_id: 'user-1' } },
     }));
 
-    const t = signMediaToken({ mediaId: 1, userId: 'user-1' });
+    const t = signMediaToken({ mediaId: 1, userId: 'user-1', copy: 'thumb' });
     await request(app()).get(`/data/concerts/media/1/thumb?t=${t}`).expect(404);
   });
 
@@ -3706,7 +3729,7 @@ describe('GET /media/:id/thumb', () => {
       attendance_rel: { wishlist_rel: { user_id: 'user-1' } },
     }));
 
-    const t = signMediaToken({ mediaId: 1, userId: 'user-1' });
+    const t = signMediaToken({ mediaId: 1, userId: 'user-1', copy: 'thumb' });
     const res = await request(app()).get(`/data/concerts/media/1/thumb?t=${t}`);
     expect(res.status).not.toBe(404);
   });
@@ -3717,7 +3740,7 @@ describe('GET /media/:id/view', () => {
   // several megabytes: most of a second per photograph over a home uplink, for
   // detail no screen shows at once.
   const dir = () => join(root, 'archive', 'user-1', 'show');
-  const tok = () => signMediaToken({ mediaId: 1, userId: 'user-1' });
+  const tok = (copy) => signMediaToken({ mediaId: 1, userId: 'user-1', copy });
   const point = (row) => {
     prisma.concertMedia.findUnique = vi.fn(async () => ({
       id: 1, attendance_rel: { wishlist_rel: { user_id: 'user-1' } }, ...row,
@@ -3737,7 +3760,7 @@ describe('GET /media/:id/view', () => {
       .jpeg().toFile(join(dir(), 'IMG_1.jpg'));
     point({ kind: 'PHOTO', sha256: 'big1', filename: 'IMG_1.jpg', rel_path: 'user-1/show/IMG_1.jpg' });
 
-    const res = await bodyOf(request(app()).get(`/data/concerts/media/1/view?t=${tok()}`)).expect(200);
+    const res = await bodyOf(request(app()).get(`/data/concerts/media/1/view?t=${tok('view')}`)).expect(200);
 
     expect(res.headers['content-type']).toMatch(/image\/webp/);
     const { width, height } = await sharp(res.body).metadata();
@@ -3751,14 +3774,14 @@ describe('GET /media/:id/view', () => {
     await writeFile(join(dir(), 'VID_1.mp4'), 'original bytes');
     point({ kind: 'VIDEO', sha256: 'v1', filename: 'VID_1.mp4', rel_path: 'user-1/show/VID_1.mp4' });
 
-    const before = await bodyOf(request(app()).get(`/data/concerts/media/1/view?t=${tok()}`)).expect(200);
+    const before = await bodyOf(request(app()).get(`/data/concerts/media/1/view?t=${tok('view')}`)).expect(200);
     expect(before.body.toString()).toBe('original bytes');
     // /play's short cache for an original, so the rendition can take over the
     // URL when it arrives.
     expect(before.headers['cache-control']).toBe('private, max-age=300');
 
     await writeFile(join(dir(), '.web', 'VID_1.mp4.mp4'), 'rendition bytes');
-    const after = await bodyOf(request(app()).get(`/data/concerts/media/1/view?t=${tok()}`)).expect(200);
+    const after = await bodyOf(request(app()).get(`/data/concerts/media/1/view?t=${tok('view')}`)).expect(200);
     expect(after.body.toString()).toBe('rendition bytes');
     expect(after.headers['cache-control']).toMatch(/immutable/);
   });
@@ -3766,14 +3789,14 @@ describe('GET /media/:id/view', () => {
   it('answers 404 for a photograph whose original is gone, and does not cache the miss', async () => {
     point({ kind: 'PHOTO', sha256: 'gone1', filename: 'gone.jpg', rel_path: 'user-1/show/gone.jpg' });
 
-    const res = await request(app()).get(`/data/concerts/media/1/view?t=${tok()}`).expect(404);
+    const res = await request(app()).get(`/data/concerts/media/1/view?t=${tok('view')}`).expect(404);
 
     expect(res.headers['cache-control'] ?? '').not.toMatch(/immutable/);
   });
 
   it('carries its own auth and refuses a token for another file', async () => {
     point({ kind: 'PHOTO', sha256: 'h1', filename: 'a.jpg', rel_path: 'user-1/show/a.jpg' });
-    const t = signMediaToken({ mediaId: 999, userId: 'user-1' });
+    const t = signMediaToken({ mediaId: 999, userId: 'user-1', copy: 'view' });
     await request(app()).get(`/data/concerts/media/1/view?t=${t}`).expect(401);
   });
 
@@ -3798,7 +3821,7 @@ describe('the byte routes under conditions the archive really meets', () => {
       id: 1, attendance_rel: { wishlist_rel: { user_id: 'user-1' } }, ...row,
     }));
   };
-  const tok = () => signMediaToken({ mediaId: 1, userId: 'user-1' });
+  const tok = (copy) => signMediaToken({ mediaId: 1, userId: 'user-1', copy });
 
   it('survives a client that hangs up in the middle of a download', async () => {
     // This crashed the whole API before the headersSent guard. send reports a
@@ -3823,7 +3846,7 @@ describe('the byte routes under conditions the archive really meets', () => {
     const server = app().listen(0);
     const { port } = server.address();
     await new Promise((resolve) => {
-      const req = http.get({ port, path: `/data/concerts/media/1/file?t=${tok()}` }, (res) => {
+      const req = http.get({ port, path: `/data/concerts/media/1/file?t=${tok('file')}` }, (res) => {
         res.once('data', () => { req.destroy(); resolve(); });
       });
       req.on('error', () => resolve());
@@ -3849,7 +3872,7 @@ describe('the byte routes under conditions the archive really meets', () => {
     await writeFile(join(dir, 'a.jpg'), jpeg());
     point({ kind: 'PHOTO', sha256: 'h1', filename: 'a.jpg', rel_path: 'user-1/show/a.jpg' });
 
-    const res = await request(app()).get(`/data/concerts/media/1/file?t=${tok()}`);
+    const res = await request(app()).get(`/data/concerts/media/1/file?t=${tok('file')}`);
     expect(res.status).toBe(200);
     expect(res.headers['content-type']).toMatch(/image\/jpeg/);
   });
@@ -3863,7 +3886,7 @@ describe('the byte routes under conditions the archive really meets', () => {
     point({ kind: 'PHOTO', sha256: 'h1', filename: 'gone.jpg', rel_path: 'user-1/show/gone.jpg' });
     const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
 
-    const res = await request(app()).get(`/data/concerts/media/1/thumb?t=${tok()}`);
+    const res = await request(app()).get(`/data/concerts/media/1/thumb?t=${tok('thumb')}`);
 
     expect(res.status).toBe(404);
     expect(res.text).toBe('');
@@ -3873,7 +3896,7 @@ describe('the byte routes under conditions the archive really meets', () => {
 
   it('refuses an id that is not written the way the router writes it', async () => {
     point({ kind: 'PHOTO', sha256: 'h1', filename: 'a.jpg', rel_path: 'user-1/show/a.jpg' });
-    await request(app()).get(`/data/concerts/media/01/file?t=${tok()}`).expect(400);
+    await request(app()).get(`/data/concerts/media/01/file?t=${tok('file')}`).expect(400);
   });
 });
 
@@ -3961,7 +3984,8 @@ describe('sharing one file by public link', () => {
     });
 
     it('refuses a file that belongs to someone else', async () => {
-      await share({ id: 'someone-else', role: 'USER' }).expect(403);
+      const res = await share({ id: 'someone-else', role: 'USER' }).expect(404);
+      expect(res.body).toEqual({ success: false, error: 'Media not found' });
       expect(prisma.mediaShareLink.create).not.toHaveBeenCalled();
     });
 
@@ -4020,7 +4044,8 @@ describe('sharing one file by public link', () => {
 
     it('refuses a file that belongs to someone else, and revokes nothing', async () => {
       await share().expect(200);
-      await revoke({ id: 'someone-else', role: 'USER' }).expect(403);
+      const res = await revoke({ id: 'someone-else', role: 'USER' }).expect(404);
+      expect(res.body).toEqual({ success: false, error: 'Media not found' });
       expect(prisma.mediaShareLink.updateMany).not.toHaveBeenCalled();
     });
 
@@ -4151,9 +4176,9 @@ describe('sharing one file by public link', () => {
       const token = tokenOf(await share().expect(200));
       await request(app()).get(`/data/concerts/media/share/${token}`).expect(200);
 
-      const t = signMediaToken({ mediaId: 1, userId: 'user-1' });
+      // One token per copy: a /file token does not open /play, nor the reverse.
       for (const which of ['file', 'play']) {
-        const res = await rawBytesTho894(request(app()).get(`/data/concerts/media/1/${which}?t=${t}`)).expect(200);
+        const res = await rawBytesTho894(request(app()).get(`/data/concerts/media/1/${which}?t=${signMediaToken({ mediaId: 1, userId: 'user-1', copy: which })}`)).expect(200);
         expect(Buffer.compare(res.body, jpeg)).toBe(0);
       }
     });
@@ -4167,7 +4192,22 @@ describe('sharing one file by public link', () => {
     });
 
     it('answers 404 for a token that was never issued', async () => {
-      await request(app()).get('/data/concerts/media/share/not-a-real-token').expect(404);
+      // Shaped like a real one, so this asks the database and finds nothing.
+      await request(app()).get(`/data/concerts/media/share/${generateShareToken()}`).expect(404);
+      expect(prisma.mediaShareLink.findUnique).toHaveBeenCalledTimes(1);
+    });
+
+    it('answers a share token carrying a NUL byte with 404 without asking the database', async () => {
+      // Postgres refuses a NUL in a text value, so this was a 500 from a route
+      // anybody can call (THO-1100). Percent-encoded: Express decodes params.
+      const shapedShareTokenTho1100 = generateShareToken();
+      await request(app())
+        .get(`/data/concerts/media/share/%00${shapedShareTokenTho1100.slice(1)}`)
+        .expect(404);
+      for (const junk of ['not-a-real-token', shapedShareTokenTho1100.slice(1), `${shapedShareTokenTho1100}A`, `${shapedShareTokenTho1100.slice(1)}%2B`]) {
+        await request(app()).get(`/data/concerts/media/share/${junk}`).expect(404);
+      }
+      expect(prisma.mediaShareLink.findUnique).not.toHaveBeenCalled();
     });
 
     it('answers 404, not 403, once the link has been revoked', async () => {
@@ -4181,12 +4221,14 @@ describe('sharing one file by public link', () => {
 
     it('answers 404 once the link has expired, with no revoke needed', async () => {
       await uploadPhoto();
+      const expiredToken = generateShareToken();
       links.push({
-        id: 99, media_id: 1, token: 'expired-token', created_at: new Date(Date.now() - 13 * 3600e3),
+        id: 99, media_id: 1, token: expiredToken, created_at: new Date(Date.now() - 13 * 3600e3),
         expires_at: new Date(Date.now() - 3600e3), revoked_at: null,
       });
 
-      await request(app()).get('/data/concerts/media/share/expired-token').expect(404);
+      await request(app()).get(`/data/concerts/media/share/${expiredToken}`).expect(404);
+      expect(prisma.mediaShareLink.findUnique).toHaveBeenCalledTimes(1);
     });
 
     it('answers 404 when the file behind a live link has since been deleted', async () => {
