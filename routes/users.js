@@ -185,7 +185,8 @@ router.post(
 router.patch('/me/settings', auth, async (req, res) => {
   try {
     const userId = req.user.id;
-    const { settings } = req.body;
+    // Express 5 leaves req.body undefined for a request with no body (THO-1114).
+    const { settings } = req.body ?? {};
     if (settings === undefined || typeof settings !== 'object' || Array.isArray(settings)) {
       return res.status(400).json({ error: 'settings must be a JSON object' });
     }
@@ -396,7 +397,7 @@ router.post('/email/request-change', auth, emailRequestRateLimiter, currentPassw
   try {
     const userId = req.user.id;
     // Validate email input
-    if (!req.body.newEmail || typeof req.body.newEmail !== 'string') {
+    if (!req.body?.newEmail || typeof req.body.newEmail !== 'string') {
       return response.badRequest(res, 'New email is required');
     }
 
@@ -510,7 +511,7 @@ router.post('/email/request-change', auth, emailRequestRateLimiter, currentPassw
 router.post('/email/verify-code', auth, emailVerificationRateLimiter, upload.none(), async (req, res) => {
   try {
     const userId = req.user.id;
-    const { code } = req.body;
+    const { code } = req.body ?? {};
 
     if (!code || typeof code !== 'string') {
       return response.badRequest(res, 'Verification code is required');
