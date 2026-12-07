@@ -9,7 +9,32 @@ const { fail, paginate, sendList } = require("../../utils/apiResponse");
 const { normaliseWishlistInput } = require("../../utils/travel/wishlistInput");
 
 router.use(auth);
-router.use(roleCheck(["USER", "ADMIN", "SYSTEM"]));
+
+// The SYSTEM machine token reads the keywords and nothing else here (THO-1104).
+// It used to pass a router-wide check, and every other route keys on
+// req.user.id, which on a service token names no traveller: it could list,
+// create, edit and delete wishlist items under that id. So /keywords is
+// registered before the router-wide check, with its own, and the rest are
+// limited to people.
+
+// GET /travel/wishlist/keywords — all unique keywords from non-bought items (for RSS watcher)
+router.get("/keywords", roleCheck(["USER", "ADMIN", "SYSTEM"]), async (req, res) => {
+  try {
+    const where = req.user.role === "SYSTEM"
+      ? { bought: false }
+      : { user_id: req.user.id, bought: false };
+    const items = await prisma.travelWishlistItem.findMany({
+      where,
+      select: { keywords: true },
+    });
+    const unique = [...new Set(items.flatMap((i) => i.keywords))].sort();
+    res.json({ data: unique });
+  } catch (err) {
+    fail(res, err, { context: "GET wishlist keywords" });
+  }
+});
+
+router.use(roleCheck(["USER", "ADMIN"]));
 
 // GET /travel/wishlist
 router.get("/", async (req, res) => {
@@ -119,23 +144,6 @@ router.delete("/:id", param("id").isInt(), async (req, res) => {
     res.json({ message: "Item deleted" });
   } catch (err) {
     fail(res, err, { context: `DELETE wishlist ${req.params.id}`, notFound: "Item not found" });
-  }
-});
-
-// GET /travel/wishlist/keywords — all unique keywords from non-bought items (for RSS watcher)
-router.get("/keywords", async (req, res) => {
-  try {
-    const where = req.user.role === "SYSTEM"
-      ? { bought: false }
-      : { user_id: req.user.id, bought: false };
-    const items = await prisma.travelWishlistItem.findMany({
-      where,
-      select: { keywords: true },
-    });
-    const unique = [...new Set(items.flatMap((i) => i.keywords))].sort();
-    res.json({ data: unique });
-  } catch (err) {
-    fail(res, err, { context: "GET wishlist keywords" });
   }
 });
 
