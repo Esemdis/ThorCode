@@ -22,6 +22,12 @@ describe('concertEventFields', () => {
     expect(concertEventFields(concert({ name: null, band: null })).title).toBe('Concert');
   });
 
+  it('titles an unnamed concert with its participating band names', () => {
+    // A concert row has no name, so the title used to be "Concert" for it.
+    const unnamed = concert({ name: null, band: null, participating_bands: [{ name: 'Opeth' }, { name: 'Katatonia' }] });
+    expect(concertEventFields(unnamed).title).toBe('Opeth, Katatonia');
+  });
+
   it('joins venue, city and country into one location line', () => {
     expect(concertEventFields(concert()).location).toBe('Oslo Spektrum, Oslo, Norway');
   });
@@ -217,6 +223,22 @@ describe('concertToIcs', () => {
     const ics = concertToIcs(concert({ name: 'Show\rURL:https://evil.example' }), NOW);
     expect(ics.split('\r\n')).toContain('SUMMARY:Show\\nURL:https://evil.example');
     expect(ics.replace(/\r\n/g, '')).not.toMatch(/[\r\n]/);
+  });
+
+  it('writes the URL property unescaped, since a URI is not TEXT', () => {
+    // escapeText turned a comma in a ticket link into "\\,", which a calendar reads literally.
+    const ics = concertToIcs(concert({ url: 'https://tickets.example/e?a=1,2;b=3' }), NOW);
+    expect(ics.split('\r\n')).toContain('URL:https://tickets.example/e?a=1,2;b=3');
+  });
+
+  it('strips line breaks from the URL and still folds it', () => {
+    const long = `https://tickets.example/${'x'.repeat(100)}`;
+    const ics = concertToIcs(concert({ url: `${long}\r\nSUMMARY:evil` }), NOW);
+    const lines = ics.split('\r\n');
+    expect(lines.filter((l) => l.startsWith('SUMMARY:'))).toEqual(['SUMMARY:Slipknot']);
+    expect(lines.every((l) => new TextEncoder().encode(l).length <= 75)).toBe(true);
+    // Unfolding (CRLF plus one space) must give back the whole URL, joined to what followed the break.
+    expect(ics.replace(/\r\n /g, '')).toContain(`URL:${long}SUMMARY:evil\r\n`);
   });
 
   it('drops control characters from a title', () => {

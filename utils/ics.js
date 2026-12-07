@@ -57,6 +57,19 @@ function escapeText(value) {
     .replace(/\r\n|\r|\n/g, '\\n');
 }
 
+/**
+ * A URL as a URI value: no TEXT escaping, and no line breaks.
+ *
+ * escapeText is for TEXT properties. URL is a URI, where a backslash-escaped
+ * comma is read literally, so a ticket link with a comma in its query string
+ * broke in the calendar (THO-1116). Control characters, a CR or LF included,
+ * are dropped so a scraped link cannot start a property of its own; folding is
+ * done later, for every line, by calendar().
+ */
+function uriValue(value) {
+  return String(value).replace(/[\u0000-\u001f\u007f]/g, '');
+}
+
 /** Lowercase, hyphen-separated, safe in a filename. */
 function slug(value) {
   return String(value ?? '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
@@ -159,8 +172,13 @@ function concertEventFields(concert) {
 
   const timed = storesRealInstant(concert.source) ? icsInstant : icsFloating;
 
+  // Nothing sets concert.band: a concert row has no name of its own, and its
+  // bands arrive as participating_bands, so without this an unnamed concert was
+  // always titled "Concert" (THO-1116).
+  const participating = (concert.participating_bands ?? []).map((b) => b?.name).filter(Boolean);
+
   return {
-    title: concert.name || concert.band || 'Concert',
+    title: concert.name || concert.band || participating.join(', ') || 'Concert',
     location: [concert.venue, concert.city, countryName(concert.country)].filter(Boolean).join(', '),
     description: blurb.join('\n'),
     allDay,
@@ -223,7 +241,7 @@ function vevent(concert, now) {
     `SUMMARY:${escapeText(fields.title)}`,
     fields.location ? `LOCATION:${escapeText(fields.location)}` : null,
     fields.description ? `DESCRIPTION:${escapeText(fields.description)}` : null,
-    concert.url ? `URL:${escapeText(concert.url)}` : null,
+    concert.url ? `URL:${uriValue(concert.url)}` : null,
     'END:VEVENT',
   ].filter(Boolean);
 }
