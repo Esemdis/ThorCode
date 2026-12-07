@@ -4,6 +4,7 @@ import { mkdtemp, mkdir, writeFile, readdir } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { buildApp, authHeader, installFakePrisma } from '../../test/routeApp.js';
+import { generateShareToken } from '../../utils/mediaShareToken.js';
 import {
   jpegWithGpsTho894, minimalJpegTho894, mp4WithLocationTho894,
   pixelMotionPhotoTho899, samsungMotionPhotoTho899, iptcApp13Tho899,
@@ -307,7 +308,7 @@ describe('GET /album-shares/:token', () => {
   });
 
   it('answers 404 for a token never issued, a stopped link and an expired one alike', async () => {
-    await openAlbum('not-a-real-token').expect(404);
+    await openAlbum(generateShareToken()).expect(404);
     const { body } = await shareNight([1]).expect(200);
     albumLinks[0].expires_at = new Date(Date.now() - 1000);
     await openAlbum(body.data.token).expect(404);
@@ -315,11 +316,31 @@ describe('GET /album-shares/:token', () => {
 
   it('answers 404 when none of its attendances is the owner\'s any more', async () => {
     // The ids on the link are plain numbers; this read is what checks them.
+    const pointsElsewhere = generateShareToken();
     albumLinks.push({
-      id: 50, user_id: 'user-1', attendance_ids: [9], token: 'points-elsewhere',
+      id: 50, user_id: 'user-1', attendance_ids: [9], token: pointsElsewhere,
       created_at: new Date(), expires_at: new Date(Date.now() + 3600e3), revoked_at: null,
     });
-    await openAlbum('points-elsewhere').expect(404);
+    await openAlbum(pointsElsewhere).expect(404);
+  });
+
+  it('answers a malformed album token with 404 without asking the database', async () => {
+    // A NUL byte was a 500 from Postgres on a public route (THO-1100); the
+    // other shapes simply cannot be a token generateShareToken made.
+    await fileInAlbumTho892({ id: 1 });
+    const shapedAlbumTokenTho1100 = generateShareToken();
+    const junk = [
+      `%00${shapedAlbumTokenTho1100.slice(1)}`,
+      'not-a-real-token',
+      shapedAlbumTokenTho1100.slice(1),
+      `${shapedAlbumTokenTho1100}A`,
+      `${shapedAlbumTokenTho1100.slice(1)}%3D`,
+    ];
+    for (const token of junk) {
+      await openAlbum(token).expect(404);
+      await request(app()).get(`/data/concerts/album-shares/${token}/media/1/file`).expect(404);
+    }
+    expect(prisma.mediaAlbumShareLink.findUnique).not.toHaveBeenCalled();
   });
 });
 

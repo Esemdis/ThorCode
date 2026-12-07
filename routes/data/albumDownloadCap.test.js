@@ -25,8 +25,10 @@ const ensurePublicCopySpyTho1003 = vi.spyOn(publicCopyTho1003, 'ensurePublicCopy
 const prisma = installFakePrisma({});
 const router = (await import('./media.js')).default ?? (await import('./media.js'));
 
-const albumTokenTho1003 = 'album-token-tho1003';
-const otherAlbumTokenTho1003 = 'other-album-token-tho1003';
+// Padded to the 32 base64url characters a generated token has: anything else
+// is refused before the lookup (THO-1100), and these must reach it.
+const albumTokenTho1003 = 'album-token-tho1003'.padEnd(32, '0');
+const otherAlbumTokenTho1003 = 'other-album-token-tho1003'.padEnd(32, '0');
 
 let root;
 let server;
@@ -214,7 +216,7 @@ describe('GET /album-shares/:token/media/:id/file, open at once', () => {
     // More than the per-IP cap in a row from one client: each must give its
     // slot back, or the fourth would be a 429.
     for (let i = 0; i < 4; i += 1) {
-      expect((await getTho1003(fileUrlTho1003('no-such-token'), '198.51.100.10').done).status).toBe(404);
+      expect((await getTho1003(fileUrlTho1003('no-such-token'.padEnd(32, '0')), '198.51.100.10').done).status).toBe(404);
       expect((await getTho1003(fileUrlTho1003(albumTokenTho1003, 77), '198.51.100.10').done).status).toBe(404);
     }
     prisma.concertMedia.findUnique.mockRejectedValue(new Error('database went away'));

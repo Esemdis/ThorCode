@@ -25,7 +25,7 @@ const auth = require('../../../auth/verifyJWT');
 const roleCheck = require('../../../middlewares/roleCheck');
 const prisma = require('../../../prisma/client');
 const {
-  fail, badRequest, notFound, forbidden, success, error,
+  fail, badRequest, notFound, success, error,
 } = require('../../../utils/apiResponse');
 const {
   uniqueFilename, resolveArchivePath, slugSegment, posterPath, printableName,
@@ -162,7 +162,9 @@ router.post(
       let attendanceId = parseInt(req.params.attendanceId, 10);
       const posted = await ownAttendance(attendanceId, req.user.id);
       if (!posted.row) { await cleanup(); return notFound(res, 'Attendance not found'); }
-      if (!posted.owned) { await cleanup(); return forbidden(res, 'Forbidden'); }
+      // Not found for somebody else's as for one that does not exist: which
+      // attendance ids exist is not the caller's to learn.
+      if (!posted.owned) { await cleanup(); return notFound(res, 'Attendance not found'); }
 
       // Which show the files are of. The one posted to, unless the band sent
       // with them is not on its bill: then the caller's show on the same day

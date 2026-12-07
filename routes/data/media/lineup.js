@@ -13,7 +13,7 @@ const auth = require('../../../auth/verifyJWT');
 const roleCheck = require('../../../middlewares/roleCheck');
 const prisma = require('../../../prisma/client');
 const {
-  fail, badRequest, notFound, forbidden, success,
+  fail, badRequest, notFound, success,
 } = require('../../../utils/apiResponse');
 const { billForConcert } = require('../../../utils/concertBill');
 const { canonicalBandName } = require('../../../utils/lineupNames');
@@ -50,7 +50,9 @@ router.post(
       const attendanceId = parseInt(req.params.attendanceId, 10);
       const { row, owned } = await ownAttendance(attendanceId, req.user.id);
       if (!row) return notFound(res, 'Attendance not found');
-      if (!owned) return forbidden(res, 'Forbidden');
+      // Not found for somebody else's as for one that does not exist: which
+      // attendance ids exist is not the caller's to learn.
+      if (!owned) return notFound(res, 'Attendance not found');
 
       const key = canonicalBandName(req.body.name);
       if (!key) return badRequest(res, 'That is not a name');

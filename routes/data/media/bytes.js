@@ -4,7 +4,8 @@
  * Deliberately no `auth` middleware. An <img src> and a <video src> issue their
  * own requests and cannot attach an Authorization header, so these authenticate
  * on the signed token in the query string instead. The token carries the media
- * id, so one valid URL unlocks one file and not the archive.
+ * id and the copy, so one valid URL unlocks one copy of one file and not the
+ * archive.
  *
  * res.sendFile goes through `send`, which already implements Range and
  * conditional gets. That is the whole of video seeking support.
@@ -23,7 +24,7 @@ const { resolveArchivePath } = require('../../../utils/mediaPaths');
 const { ensureThumb, ensureDisplay } = require('../../../utils/mediaThumbs');
 const { playableFor } = require('../../../utils/mediaRenditions');
 const { verifyMediaToken } = require('../../../utils/mediaTokens');
-const { isActiveShareLink } = require('../../../utils/mediaShareToken');
+const { isActiveShareLink, isShareTokenShape } = require('../../../utils/mediaShareToken');
 const { rateLimiter } = require('../../../utils/rateLimiter');
 const { clipFiles, isClip, prepareClip } = require('../../../utils/mediaClips');
 const { ensurePublicCopy, masterCopyKey, renditionCopyKey } = require('../../../utils/mediaPublicCopy');
@@ -44,7 +45,9 @@ async function serveMedia(req, res, which) {
     if (!/^[1-9]\d*$/.test(req.params.id)) return res.status(400).end();
     const mediaId = parseInt(req.params.id, 10);
 
-    const verdict = verifyMediaToken(req.query.t, { mediaId });
+    // `which` is the route's own name, so a token minted for the thumbnail
+    // does not open the original here.
+    const verdict = verifyMediaToken(req.query.t, { mediaId, copy: which });
     if (!verdict.ok) {
       console.warn(`[media] refused ${mediaId}: ${verdict.reason}`);
       return res.status(401).end();
@@ -57,8 +60,10 @@ async function serveMedia(req, res, which) {
     if (!row) return res.status(404).end();
     // Ownership is re-checked against the database, not taken from the token.
     // A token stays valid for six to seven hours, and the file may have
-    // changed hands or been detached in that time.
-    if (row.attendance_rel.wishlist_rel.user_id !== verdict.userId) return res.status(403).end();
+    // changed hands or been detached in that time. Not found rather than
+    // forbidden, as for a row that does not exist: which ids exist, and that
+    // one is somebody else's now, is not the token holder's to learn.
+    if (row.attendance_rel.wishlist_rel.user_id !== verdict.userId) return res.status(404).end();
 
     // A download, asked for as one. The app is served from another origin,
     // where the browser ignores <a download>, so a link to /file navigated the
@@ -327,6 +332,9 @@ const PREPARING_PAGE = '<!doctype html><meta charset="utf-8">'
 
 async function servePublicShare(req, res) {
   try {
+    // Shaped like a generated token before Postgres sees it; see
+    // isShareTokenShape for the 500 a NUL byte used to be.
+    if (!isShareTokenShape(req.params.token)) return res.status(404).end();
     const link = await prisma.mediaShareLink.findUnique({ where: { token: req.params.token } });
     if (!isActiveShareLink(link)) return res.status(404).end();
 

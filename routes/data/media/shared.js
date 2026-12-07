@@ -4,9 +4,9 @@
  * conversions every route that files something makes the same way.
  */
 const prisma = require('../../../prisma/client');
-const { notFound, forbidden } = require('../../../utils/apiResponse');
+const { notFound } = require('../../../utils/apiResponse');
 const { acquire } = require('../../../utils/serialQueue');
-const { isActiveShareLink } = require('../../../utils/mediaShareToken');
+const { isActiveShareLink, isShareTokenShape } = require('../../../utils/mediaShareToken');
 
 // Date-only, sliced rather than parsed. concert_date already carries a UTC
 // instant, and toISOString always renders in UTC regardless of the server's
@@ -106,10 +106,13 @@ const withOwner = { attendance_rel: { include: { wishlist_rel: { select: { user_
 /**
  * The album link behind a token, or null when there is none that still works:
  * unknown, revoked and expired are one answer, so the routes that take a token
- * from a stranger cannot tell them apart either.
+ * from a stranger cannot tell them apart either. A token not shaped like a
+ * generated one is that answer too, before the database is asked: a NUL byte
+ * in it was a 500 from Postgres (see isShareTokenShape).
  */
 async function liveAlbumLink(token) {
-  const link = await prisma.mediaAlbumShareLink.findUnique({ where: { token: String(token) } });
+  if (!isShareTokenShape(token)) return null;
+  const link = await prisma.mediaAlbumShareLink.findUnique({ where: { token } });
   return isActiveShareLink(link) ? link : null;
 }
 
@@ -124,7 +127,9 @@ async function liveAlbumLink(token) {
  */
 function refuseRows(res, rows, ids, userId, missing = 'Some media not found') {
   if (rows.length !== ids.length) return notFound(res, missing);
-  if (rows.some((r) => r.attendance_rel.wishlist_rel.user_id !== userId)) return forbidden(res, 'Forbidden');
+  // Not found for somebody else's as for one that does not exist, with the
+  // same body: which media ids exist is not the caller's to learn.
+  if (rows.some((r) => r.attendance_rel.wishlist_rel.user_id !== userId)) return notFound(res, missing);
   return null;
 }
 

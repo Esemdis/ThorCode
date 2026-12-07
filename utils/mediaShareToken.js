@@ -12,11 +12,29 @@ const crypto = require('crypto');
 // token, for the same reason — this is a credential, not an identifier.
 const TOKEN_BYTES = 24;
 
+// Every byte of base64url carries six bits, so 24 bytes are always 32
+// characters, with no padding.
+const SHARE_TOKEN_LENGTH = Math.ceil((TOKEN_BYTES * 4) / 3);
+const SHARE_TOKEN_SHAPE = new RegExp(`^[A-Za-z0-9_-]{${SHARE_TOKEN_LENGTH}}$`);
+
 const TTL_MS = 12 * 60 * 60 * 1000; // fixed, not user-configurable
 const SHARE_PATH = '/data/concerts/media/share';
 
 function generateShareToken() {
   return crypto.randomBytes(TOKEN_BYTES).toString('base64url');
+}
+
+/**
+ * Whether a token from a URL could have come from generateShareToken().
+ *
+ * The share routes are public, and the token went straight into a Prisma
+ * lookup. Postgres refuses a NUL byte in a text value, so `/share/%00` was a
+ * 500 from a route anybody can call, and every other junk value cost a
+ * database round trip to learn it matches nothing. Checking the shape first
+ * answers both with the same 404 a revoked link gets.
+ */
+function isShareTokenShape(token) {
+  return typeof token === 'string' && SHARE_TOKEN_SHAPE.test(token);
 }
 
 function shareExpiry(now = new Date()) {
@@ -55,4 +73,12 @@ function isActiveShareLink(link, now = new Date()) {
   return Boolean(link) && !link.revoked_at && link.expires_at > now;
 }
 
-module.exports = { generateShareToken, shareExpiry, shareUrl, isActiveShareLink, TTL_MS };
+module.exports = {
+  generateShareToken,
+  isShareTokenShape,
+  SHARE_TOKEN_LENGTH,
+  shareExpiry,
+  shareUrl,
+  isActiveShareLink,
+  TTL_MS,
+};
