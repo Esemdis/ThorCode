@@ -135,6 +135,22 @@ describe('runNotificationDigest', () => {
     expect(where.concert_rel.OR).toContainEqual({ concert_date: null });
   });
 
+  it('asks only for links with a created_at in the window, so a back-linked act (null) is never news', async () => {
+    // backlinkBandToConcerts writes its links with created_at null (THO-1102):
+    // the band was on the stored bill already. A bounded range is what keeps
+    // those out; a looser filter (an OR on null, or none) would mail them as
+    // newly joined acts while Discord stays quiet.
+    vi.spyOn(mail, 'sendDigestEmail').mockResolvedValue({ data: { id: 'a' } });
+
+    await runNotificationDigest();
+
+    const { where } = prisma.concertBandReference.findMany.mock.calls[0][0];
+    expect(Object.keys(where.created_at).sort()).toEqual(['gt', 'lte']);
+    expect(where.created_at.gt).toBeInstanceOf(Date);
+    expect(where.created_at.lte).toBeInstanceOf(Date);
+    expect(where.OR).toBeUndefined();
+  });
+
   it('mails a band watch about a show stored without a city', async () => {
     // A festival is often filed with a venue and no resolved city; a band watch
     // names no city, so the show must not be filtered out by one.

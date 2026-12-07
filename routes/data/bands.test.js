@@ -922,6 +922,42 @@ describe('POST /:concertId/enrich-lineup', () => {
     });
     expect(prisma.concert.update.mock.calls[0][0].data).not.toHaveProperty('notify_pending');
   });
+
+  // The enricher can post one stage of a festival. Writing that over the stored
+  // bill lost the unlinked names, the only record of a support act nobody has
+  // wishlisted, so the longer bill wins here as it does in /bulk (lineupGrew).
+  const tho1102UpdatedMetadata = () => prisma.concert.update.mock.calls
+    .map(([args]) => args.data)
+    .filter((data) => 'metadata' in data);
+
+  it('keeps the stored bill when the cleaned lineup is not longer', async () => {
+    prisma.concert.findUnique.mockResolvedValue({ name: 'Copenhell', metadata: '["Opeth","Gojira","Mastodon"]' });
+
+    const res = await enrich({ band_names: ['Opeth', 'Gojira'] });
+
+    expect(res.status).toBe(200);
+    expect(tho1102UpdatedMetadata()).toEqual([]);
+    // Linking is unaffected: Gojira is still put on the bill.
+    expect(prisma.concertBandReference.createMany).toHaveBeenCalledWith({
+      data: [{ concert: 77, band: 2, notify_pending: false }], skipDuplicates: true,
+    });
+  });
+
+  it('writes the bill when the cleaned lineup names more acts', async () => {
+    prisma.concert.findUnique.mockResolvedValue({ name: 'Copenhell', metadata: '["Opeth"]' });
+
+    await enrich({ band_names: ['Opeth', 'Gojira', 'Mastodon'] });
+
+    expect(tho1102UpdatedMetadata()).toEqual([{ metadata: '["Opeth","Gojira","Mastodon"]' }]);
+  });
+
+  it("counts canonically, so 'Architects (UK)' over 'Architects' is not longer", async () => {
+    prisma.concert.findUnique.mockResolvedValue({ name: 'Copenhell', metadata: '["Architects"]' });
+
+    await enrich({ band_names: ['Architects (UK)'] });
+
+    expect(tho1102UpdatedMetadata()).toEqual([]);
+  });
 });
 
 /**

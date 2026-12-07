@@ -330,6 +330,25 @@ describe('runTicketAlerts', () => {
     expect(updates()).toEqual([{ told_state: 'on_sale_soon' }]);
   });
 
+  it('a quiet move that fails to save is logged and counted, and the follows after it still get their alerts', async () => {
+    // One follow that would not save used to reject the whole run, so no
+    // alert at all went out that pass.
+    const quietMoveFailingFollow = follow('on_sale', show({ ticket_sale_start: new Date('2026-11-01T00:00:00Z') }));
+    const newsFollow = { ...follow('on_sale', show({ id: 301, sold_out: true })), user_id: 'you' };
+    prisma.concertFollow.findMany.mockResolvedValue([quietMoveFailingFollow, newsFollow]);
+    prisma.concertFollow.update
+      .mockRejectedValueOnce(new Error('Record to update not found.'))
+      .mockResolvedValue({});
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => {});
+
+    const result = await runTicketAlerts({ now: NOW });
+
+    expect(result).toMatchObject({ alerted: 1, failed: 0, quietFailed: 1 });
+    expect(received).toHaveLength(1);
+    expect(updates()).toEqual([{ told_state: 'on_sale_soon' }, { told_state: 'sold_out' }]);
+    expect(logged).toHaveBeenCalledWith(expect.stringContaining('me/300'), 'Record to update not found.');
+  });
+
   it('tells a follower which acts have joined the bill, however the show lists them', async () => {
     // The acts with a Band row and the plain names in metadata, together: most
     // of what joins a festival's bill has no row at all.

@@ -134,8 +134,8 @@ function startCronJobs({ env = process.env, schedule = (...args) => cron.schedul
   schedule(TICKET_ALERT_CRON, async () => {
     try {
       const result = await runTicketAlerts();
-      if (result.alerted || result.failed) {
-        console.log(`[cron] Ticket alerts: told ${result.alerted} user(s), ${result.failed} failed, ${result.follows} follow(s) read.`);
+      if (result.alerted || result.failed || result.quietFailed) {
+        console.log(`[cron] Ticket alerts: told ${result.alerted} user(s), ${result.failed} failed, ${result.quietFailed} quiet move(s) not saved, ${result.follows} follow(s) read.`);
       }
     } catch (err) {
       console.error("[cron] Ticket alerts failed:", err);
@@ -192,9 +192,9 @@ function startCronJobs({ env = process.env, schedule = (...args) => cron.schedul
 
   schedule(SETLIST_BACKFILL_CRON, async () => {
     try {
-      const { checked, updated } = await backfillSetlists({ limit: SETLIST_BACKFILL_LIMIT });
+      const { checked, updated, failed } = await backfillSetlists({ limit: SETLIST_BACKFILL_LIMIT });
       if (checked > 0) {
-        console.log(`[cron] Setlist backfill: checked ${checked}, updated ${updated}.`);
+        console.log(`[cron] Setlist backfill: checked ${checked}, updated ${updated}, ${failed} failed.`);
       }
     } catch (err) {
       console.error("[cron] Setlist backfill failed:", err);

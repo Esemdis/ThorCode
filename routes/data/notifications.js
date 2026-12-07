@@ -17,6 +17,17 @@ const rateLimit = rateLimiter({
   message: "Too many requests to the notifications route, please try again later.",
 });
 
+// The same cap as a wishlist's name (wishlists/bands.js). A tour or venue name
+// is short; these strings are matched as substrings against every new concert
+// on every digest run, so an unbounded one is a cost with no use.
+const SUBSCRIPTION_QUERY_MAX = 100;
+// Far above what the subscriptions screen invites anyone to build, but every
+// watch is matched against every new concert for its owner, so without a cap
+// one account could make the digest as slow as it liked. Count-then-create, so
+// two POSTs at once can land one over; the route is rate-limited and that is
+// accepted. Anyone already over it keeps their watches.
+const SUBSCRIPTIONS_PER_USER_MAX = 100;
+
 // GET /notifications/subscriptions — list the current user's concert-notification watches
 router.get(
   "/notifications/subscriptions",
@@ -53,9 +64,13 @@ router.post(
     // before isLength and rewrites req.body, so a blank box is rejected here
     // rather than stored as "" and matched against every concert there is.
     body("tour_query").optional({ nullable: true }).isString().trim().isLength({ min: 2 })
-      .withMessage("tour_query must be at least 2 characters"),
+      .withMessage("tour_query must be at least 2 characters")
+      .isLength({ max: SUBSCRIPTION_QUERY_MAX })
+      .withMessage(`tour_query takes at most ${SUBSCRIPTION_QUERY_MAX} characters`),
     body("venue_query").optional({ nullable: true }).isString().trim().isLength({ min: 2 })
-      .withMessage("venue_query must be at least 2 characters"),
+      .withMessage("venue_query must be at least 2 characters")
+      .isLength({ max: SUBSCRIPTION_QUERY_MAX })
+      .withMessage(`venue_query takes at most ${SUBSCRIPTION_QUERY_MAX} characters`),
   ],
   rateLimit,
   async (req, res) => {
@@ -100,6 +115,13 @@ router.post(
         },
       });
       if (existing) return res.status(409).json({ error: "You already have this subscription" });
+
+      const held = await prisma.notificationSubscription.count({ where: { user_id: req.user.id } });
+      if (held >= SUBSCRIPTIONS_PER_USER_MAX) {
+        return res.status(400).json({
+          error: `You can have at most ${SUBSCRIPTIONS_PER_USER_MAX} notification subscriptions. Remove one to add another.`,
+        });
+      }
 
       const subscription = await prisma.notificationSubscription.create({
         data: { user_id: req.user.id, band_id: bandId, city_id: cityId, tour_query: tourQuery, venue_query: venueQuery },
