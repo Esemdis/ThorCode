@@ -224,8 +224,9 @@ async function postToDiscord(webhook, alerts, settings) {
  * One pass over every follow of a show still to come.
  *
  * @param {{now?: Date}} [options]
- * @returns {Promise<{follows: number, alerted: number, failed: number}>}
- *   follows read, users told, users whose alerts could not be sent anywhere
+ * @returns {Promise<{follows: number, alerted: number, failed: number, quietFailed: number}>}
+ *   follows read, users told, users whose alerts could not be sent anywhere,
+ *   quiet moves that could not be saved
  */
 async function runTicketAlerts({ now = new Date() } = {}) {
   const startOfToday = new Date(now);
@@ -309,11 +310,21 @@ async function runTicketAlerts({ now = new Date() } = {}) {
     entry.writes.push({ follow, next });
   }
 
+  // One follow that will not save (a row deleted under us, a dropped
+  // connection) used to reject the whole run before a single alert went out.
+  // A quiet move that is not saved is only measured again from the old state
+  // next run, so log it, count it and go on to the follows with news.
+  let quietFailed = 0;
   for (const { follow, next } of quietMoves) {
-    await prisma.concertFollow.update({
-      where: { user_id_concert_id: { user_id: follow.user_id, concert_id: follow.concert_id } },
-      data: next,
-    });
+    try {
+      await prisma.concertFollow.update({
+        where: { user_id_concert_id: { user_id: follow.user_id, concert_id: follow.concert_id } },
+        data: next,
+      });
+    } catch (err) {
+      quietFailed++;
+      console.error(`[ticketAlerts] Could not save quiet move for ${follow.user_id}/${follow.concert_id}:`, err.message);
+    }
   }
 
   // The acts each follower being told about actually follows, so a bill can
@@ -389,7 +400,7 @@ async function runTicketAlerts({ now = new Date() } = {}) {
     }
   }
 
-  return { follows: follows.length, alerted, failed };
+  return { follows: follows.length, alerted, failed, quietFailed };
 }
 
 module.exports = { alertFor, saleInstant, billJoined, billLabel, ticketLink, runTicketAlerts, REMIND_BEFORE_MIN, ASSUMED_SALE_HOUR };

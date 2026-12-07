@@ -252,6 +252,26 @@ describe('sendWeeklyRecaps', () => {
 
     expect(result).toEqual({ sent: 1, failed: 1, quiet: 0 });
   });
+
+  it('one wishlist whose recap cannot be read is counted as failed and the next is still posted', async () => {
+    // The read sat outside the try that guarded the post, so one throw ended
+    // the loop and every wishlist after it missed its Monday post.
+    prisma.wishlist.findMany.mockResolvedValue([
+      wishlist(1, { weeklyRecap: true }),
+      wishlist(2, { weeklyRecap: true }),
+    ]);
+    prisma.concert.findMany
+      .mockRejectedValueOnce(new Error('Connection terminated unexpectedly'))
+      .mockResolvedValue(ADDED);
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const post = vi.spyOn(axios, 'post').mockResolvedValue({ status: 204 });
+
+    const result = await sendWeeklyRecaps(MONDAY);
+
+    expect(result).toEqual({ sent: 1, failed: 1, quiet: 0 });
+    expect(post.mock.calls.map(([url]) => url)).toEqual(['https://discord.example/2']);
+    expect(logged).toHaveBeenCalledWith(expect.stringContaining('wishlist 1'), 'Connection terminated unexpectedly');
+  });
 });
 
 describe('similar bands near you', () => {

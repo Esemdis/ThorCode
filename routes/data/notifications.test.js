@@ -8,7 +8,7 @@ const prisma = installFakePrisma({
   user: { findUnique: vi.fn(), update: vi.fn(async () => ({})) },
   concertFollow: { findMany: vi.fn(), upsert: vi.fn(async () => ({})), deleteMany: vi.fn(async () => ({ count: 1 })) },
   concertListingCheck: { upsert: vi.fn(async () => ({})) },
-  notificationSubscription: { findMany: vi.fn(), findFirst: vi.fn(), findUnique: vi.fn(), create: vi.fn(), delete: vi.fn() },
+  notificationSubscription: { findMany: vi.fn(), findFirst: vi.fn(), findUnique: vi.fn(), create: vi.fn(), delete: vi.fn(), count: vi.fn() },
   band: { findUnique: vi.fn() },
   city: { findUnique: vi.fn() },
 });
@@ -273,5 +273,51 @@ describe('asking for followed shows to be checked now', () => {
     const res = await request(app).post('/notifications/follows/check').set(...me).send({});
     expect(res.status).toBe(200);
     expect(res.body).toEqual({ requested: 0, concert_ids: [] });
+  });
+});
+
+describe('limits on notification subscriptions', () => {
+  // Every watch is matched against every new concert for its owner, as a
+  // substring for the tour and venue ones, so neither the strings nor their
+  // number can be unbounded (THO-1102).
+  const tho1102Subscribe = (body) => request(app).post('/notifications/subscriptions').set(...me).send(body);
+
+  it('turns away a tour_query longer than 100 characters with a sentence', async () => {
+    const res = await tho1102Subscribe({ tour_query: 'x'.repeat(101) });
+
+    expect(res.status).toBe(400);
+    expect(res.body).toEqual({ error: 'tour_query takes at most 100 characters' });
+    expect(prisma.notificationSubscription.create).not.toHaveBeenCalled();
+  });
+
+  it('turns away a venue_query longer than 100 characters', async () => {
+    const res = await tho1102Subscribe({ tour_query: 'Copenhell', venue_query: 'v'.repeat(101) });
+
+    expect(res.status).toBe(400);
+    expect(res.body).toEqual({ error: 'venue_query takes at most 100 characters' });
+    expect(prisma.notificationSubscription.create).not.toHaveBeenCalled();
+  });
+
+  it('turns away a new watch once you hold 100, and says why', async () => {
+    prisma.notificationSubscription.findFirst.mockResolvedValue(null);
+    prisma.notificationSubscription.count.mockResolvedValue(100);
+
+    const res = await tho1102Subscribe({ tour_query: 'Copenhell' });
+
+    expect(res.status).toBe(400);
+    expect(res.body).toEqual({ error: 'You can have at most 100 notification subscriptions. Remove one to add another.' });
+    expect(prisma.notificationSubscription.count).toHaveBeenCalledWith({ where: { user_id: 'user-1' } });
+    expect(prisma.notificationSubscription.create).not.toHaveBeenCalled();
+  });
+
+  it('still adds a watch at 99', async () => {
+    prisma.notificationSubscription.findFirst.mockResolvedValue(null);
+    prisma.notificationSubscription.count.mockResolvedValue(99);
+    prisma.notificationSubscription.create.mockResolvedValue({ id: 5, tour_query: 'Copenhell' });
+
+    const res = await tho1102Subscribe({ tour_query: 'Copenhell' });
+
+    expect(res.status).toBe(201);
+    expect(prisma.notificationSubscription.create).toHaveBeenCalled();
   });
 });

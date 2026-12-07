@@ -90,7 +90,7 @@ describe('backfillSetlists', () => {
     expect(query.where.bands.some.band_rel).toEqual({ MBID: { not: null } });
     expect(enrich).toHaveBeenCalledWith(1, '12-09-2026', 'Tele2 Arena', 'Stockholm');
     expect(prisma.concert.update).toHaveBeenCalledWith({ where: { id: 1 }, data: { setlist_checked_at: expect.any(Date) } });
-    expect(out).toEqual({ checked: 1, updated: 1 });
+    expect(out).toEqual({ checked: 1, updated: 1, failed: 0 });
   });
 
   it('stamps a show even when nothing was found, so it moves to the back of the queue', async () => {
@@ -101,5 +101,27 @@ describe('backfillSetlists', () => {
     await backfillSetlists({ enrich: async () => ({ updated: 0 }), gapMs: 0 });
 
     expect(prisma.concert.update).toHaveBeenCalledWith({ where: { id: 2 }, data: { setlist_checked_at: expect.any(Date) } });
+  });
+
+  it('a show whose enrichment throws is logged, counted, still stamped, and the next show is still tried', async () => {
+    // Unstamped, the failing show stayed first in the nulls-first order and
+    // threw again every day, and the throw ended the loop, so no show behind
+    // it was ever reached.
+    prisma.concert.findMany.mockResolvedValue([
+      { id: 3, concert_date: new Date('2026-06-01T20:00:00Z'), venue: 'Debaser', city: 'Stockholm' },
+      { id: 4, concert_date: new Date('2026-06-02T20:00:00Z'), venue: 'Fållan', city: 'Stockholm' },
+    ]);
+    const enrich = vi.fn()
+      .mockRejectedValueOnce(new Error('setlist.fm answered 500'))
+      .mockResolvedValueOnce({ updated: 1 });
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => {});
+
+    const out = await backfillSetlists({ enrich, gapMs: 0 });
+
+    expect(out).toEqual({ checked: 2, updated: 1, failed: 1 });
+    expect(enrich).toHaveBeenCalledTimes(2);
+    expect(prisma.concert.update.mock.calls.map(([args]) => args.where.id)).toEqual([3, 4]);
+    expect(logged).toHaveBeenCalledWith(expect.stringContaining('concert 3'), 'setlist.fm answered 500');
+    logged.mockRestore();
   });
 });
