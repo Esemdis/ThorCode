@@ -100,7 +100,9 @@ describe('PUT /media/:id/clips', () => {
 
   it('refuses a plain user, and someone else\'s video, writing nothing', async () => {
     await putClips([], { id: 'user-1', role: 'USER' }).expect(403);
-    await putClips([], { id: 'someone-else', role: 'ADMIN' }).expect(403);
+    // Someone else's video is answered as a missing one (THO-1100).
+    const res = await putClips([], { id: 'someone-else', role: 'ADMIN' }).expect(404);
+    expect(res.body).toEqual({ success: false, error: 'Some media not found' });
 
     expect(prisma.$transaction).not.toHaveBeenCalled();
   });
