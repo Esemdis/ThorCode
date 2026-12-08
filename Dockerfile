@@ -40,8 +40,11 @@ WORKDIR /app
 COPY package*.json ./
 COPY prisma ./prisma/
 
-# npm ci runs the postinstall hook which calls prisma generate
-RUN npm ci
+# Production dependencies only: the image has no use for vitest, supertest or
+# nodemon. The postinstall hook still runs `prisma generate`. `prisma` (the CLI)
+# must stay in `dependencies`, because the CMD below runs `npx prisma migrate
+# deploy` at boot; moving it to devDependencies would crash-loop the container.
+RUN npm ci --omit=dev
 
 COPY . .
 
@@ -65,6 +68,13 @@ ENV NODE_ENV=production
 ENV RUN_CRON=1
 
 EXPOSE 4000
+
+# Liveness, not readiness: /livez answers from the process alone, so a database
+# blip does not mark the container unhealthy. 127.0.0.1, not localhost, which
+# may resolve to ::1. start-period covers the Doppler fetch and migrate deploy
+# before the server listens. Shell form so ${PORT} expands; it only sees a PORT
+# set in the container's own environment, not one Doppler injects into the CMD.
+HEALTHCHECK --interval=30s --timeout=5s --start-period=120s --retries=3 CMD curl -fsS -o /dev/null "http://127.0.0.1:${PORT:-4000}/livez" || exit 1
 
 # Apply any pending migrations, then start.
 #
