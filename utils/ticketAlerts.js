@@ -224,9 +224,10 @@ async function postToDiscord(webhook, alerts, settings) {
  * One pass over every follow of a show still to come.
  *
  * @param {{now?: Date}} [options]
- * @returns {Promise<{follows: number, alerted: number, failed: number, quietFailed: number}>}
+ * @returns {Promise<{follows: number, alerted: number, failed: number, quietFailed: number, writeFailed: number}>}
  *   follows read, users told, users whose alerts could not be sent anywhere,
- *   quiet moves that could not be saved
+ *   quiet moves that could not be saved, told follows that could not be saved
+ *   after their alert went out
  */
 async function runTicketAlerts({ now = new Date() } = {}) {
   const startOfToday = new Date(now);
@@ -344,6 +345,7 @@ async function runTicketAlerts({ now = new Date() } = {}) {
 
   let alerted = 0;
   let failed = 0;
+  let writeFailed = 0;
   for (const [userId, { user, alerts, writes }] of byUser) {
     // Every channel the user has, and told if any of them took it. Discord is
     // the one that buzzes a phone; the email is there for whoever has no
@@ -392,15 +394,23 @@ async function runTicketAlerts({ now = new Date() } = {}) {
       continue;
     }
     alerted++;
+    // The alert has already gone out, so a save that fails here must not stop
+    // the run: that follow is alerted again next run, which beats dropping
+    // every user after it (and this user's later follows) unsaved.
     for (const { follow, next } of writes) {
-      await prisma.concertFollow.update({
-        where: { user_id_concert_id: { user_id: follow.user_id, concert_id: follow.concert_id } },
-        data: next,
-      });
+      try {
+        await prisma.concertFollow.update({
+          where: { user_id_concert_id: { user_id: follow.user_id, concert_id: follow.concert_id } },
+          data: next,
+        });
+      } catch (err) {
+        writeFailed++;
+        console.error(`[ticketAlerts] Could not save told state for ${follow.user_id}/${follow.concert_id}:`, err.message);
+      }
     }
   }
 
-  return { follows: follows.length, alerted, failed, quietFailed };
+  return { follows: follows.length, alerted, failed, quietFailed, writeFailed };
 }
 
 module.exports = { alertFor, saleInstant, billJoined, billLabel, ticketLink, runTicketAlerts, REMIND_BEFORE_MIN, ASSUMED_SALE_HOUR };
