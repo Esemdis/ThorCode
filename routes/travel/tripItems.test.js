@@ -311,3 +311,145 @@ describe('a gear item\'s daily dose on a trip item', () => {
     expect(prisma.tripItem.create.mock.calls.map((call) => call[0].data.per_day)).toEqual([3, null]);
   });
 });
+
+describe('trip item input (THO-1111)', () => {
+  const sendTho1111 = (method, path, body) => request(app())[method](path)
+    .set(...authHeader({ id: 'user-1' }))
+    .send(body);
+  const postTho1111Item = (body) => sendTho1111('post', '/travel/trips/1/items', body);
+  const patchTho1111Item = (body) => sendTho1111('patch', '/travel/trips/1/items/9', body);
+
+  beforeEach(() => {
+    prisma.tripItem.create = vi.fn(async ({ data }) => ({ id: 9, ...data }));
+  });
+
+  // Each of these answered 500 (or, for the 101-character category, reached
+  // Prisma, which the fake accepts), so the assertion is on the write.
+  it.each([
+    ['a 201-character name', 'post', { name: 'x'.repeat(201) }, 'name'],
+    ['a 101-character category', 'post', { name: 'Shell', category: 'x'.repeat(101) }, 'category'],
+    ['a number category', 'post', { name: 'Shell', category: 5 }, 'category'],
+    ['an object url', 'post', { name: 'Shell', url: {} }, 'url'],
+    ['a 201-character name on edit', 'patch', { name: 'x'.repeat(201) }, 'name'],
+  ])('refuses %s with a 400 that names the field', async (_, method, body, field) => {
+    const path = method === 'post' ? '/travel/trips/1/items' : '/travel/trips/1/items/9';
+    const res = await sendTho1111(method, path, body);
+
+    expect(res.status).toBe(400);
+    expect(res.body.error).toContain(field);
+    expect(prisma.tripItem.create).not.toHaveBeenCalled();
+    expect(prisma.tripItem.update).not.toHaveBeenCalled();
+  });
+
+  // Express 5 leaves req.body undefined when nothing was sent.
+  it.each(['post', 'patch'])('answers a %s with no body with a 400', async (method) => {
+    const path = method === 'post' ? '/travel/trips/1/items' : '/travel/trips/1/items/9';
+    const res = await request(app())[method](path).set(...authHeader({ id: 'user-1' }));
+
+    expect(res.status).toBe(400);
+    expect(prisma.tripItem.create).not.toHaveBeenCalled();
+    expect(prisma.tripItem.update).not.toHaveBeenCalled();
+  });
+
+  it("sets a trip item's bag on create and on edit, checked against the caller", async () => {
+    prisma.gearItem.findFirst = vi.fn(async () => ({ id: 5 }));
+
+    const created = await postTho1111Item({ name: 'Socks', bag_id: 5 });
+    expect(created.status).toBe(201);
+    expect(prisma.tripItem.create.mock.calls[0][0].data.bag_id).toBe(5);
+
+    const edited = await patchTho1111Item({ bag_id: '5' });
+    expect(edited.status).toBe(200);
+    expect(prisma.tripItem.update.mock.calls[0][0].data).toEqual({ bag_id: 5 });
+
+    expect(prisma.gearItem.findFirst).toHaveBeenCalledWith(expect.objectContaining({
+      where: { id: 5, user_id: 'user-1' },
+    }));
+  });
+
+  it('clears the bag with null without looking anything up', async () => {
+    await patchTho1111Item({ bag_id: null }).expect(200);
+
+    expect(prisma.tripItem.update.mock.calls[0][0].data).toEqual({ bag_id: null });
+    expect(prisma.gearItem.findFirst).not.toHaveBeenCalled();
+  });
+
+  it.each(['abc', true, '1e3', -3])('refuses bag_id %j as not an id', async (bag_id) => {
+    const res = await patchTho1111Item({ bag_id });
+
+    expect(res.status).toBe(400);
+    expect(res.body.error).toContain('bag_id');
+    expect(prisma.gearItem.findFirst).not.toHaveBeenCalled();
+    expect(prisma.tripItem.update).not.toHaveBeenCalled();
+  });
+
+  it("answers 404 for a bag that is not the caller's, and writes nothing", async () => {
+    const created = await postTho1111Item({ name: 'Socks', bag_id: 5 });
+    const edited = await patchTho1111Item({ bag_id: 5 });
+
+    expect(created.status).toBe(404);
+    expect(created.body.error).toBe('Bag not found');
+    expect(edited.status).toBe(404);
+    expect(edited.body.error).toBe('Bag not found');
+    expect(prisma.tripItem.create).not.toHaveBeenCalled();
+    expect(prisma.tripItem.update).not.toHaveBeenCalled();
+  });
+
+  it('checks the bag and the gear separately when both are sent', async () => {
+    // Only gear 7 is the caller's; bag 5 is somebody else's.
+    prisma.gearItem.findFirst = vi.fn(async ({ where }) => (where.id === 7 ? { id: 7, worn: false } : null));
+
+    const res = await postTho1111Item({ name: 'Socks', gear_item_id: 7, bag_id: 5 });
+
+    expect(res.status).toBe(404);
+    expect(res.body.error).toBe('Bag not found');
+    expect(prisma.tripItem.create).not.toHaveBeenCalled();
+  });
+
+  it('still defaults status to BOUGHT and sort_order to 0 on create', async () => {
+    await postTho1111Item({ name: 'Socks', status: '', sort_order: null }).expect(201);
+
+    const { data } = prisma.tripItem.create.mock.calls[0][0];
+    expect(data.status).toBe('BOUGHT');
+    expect(data.sort_order).toBe(0);
+  });
+
+  // Both reached Prisma and answered 500.
+  it.each([
+    ['an empty status', { status: '' }, 'status'],
+    ['a null sort_order', { sort_order: null }, 'sort_order'],
+  ])('refuses %s on edit', async (_, body, field) => {
+    const res = await patchTho1111Item(body);
+
+    expect(res.status).toBe(400);
+    expect(res.body.error).toContain(field);
+    expect(prisma.tripItem.update).not.toHaveBeenCalled();
+  });
+});
+
+// travel-bag swaps the answer into its list as it is; without bag_rel the item
+// was filed under no bag until a reload.
+describe('a trip item answered by POST or PATCH carries its bag (THO-1126)', () => {
+  const THO1126_BAG_SELECT = { select: { id: true, name: true, brand: true, photo: true } };
+
+  it('asks for the bag when creating an item', async () => {
+    prisma.tripItem.create = vi.fn(async ({ data }) => ({ id: 9, ...data }));
+    await request(app())
+      .post('/travel/trips/1/items')
+      .set(...authHeader({ id: 'user-1' }))
+      .send({ name: 'Socks' })
+      .expect(201);
+
+    expect(prisma.tripItem.create.mock.calls[0][0].include).toEqual({ gear_item_rel: true, bag_rel: THO1126_BAG_SELECT });
+  });
+
+  it('asks for the bag when editing an item', async () => {
+    await request(app())
+      .patch('/travel/trips/1/items/9')
+      .set(...authHeader({ id: 'user-1' }))
+      .send({ name: 'Socks' })
+      .expect(200);
+
+    expect(prisma.tripItem.update.mock.calls[0][0].include).toEqual({ gear_item_rel: true, bag_rel: THO1126_BAG_SELECT });
+  });
+});

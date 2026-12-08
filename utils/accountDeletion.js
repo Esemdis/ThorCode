@@ -15,13 +15,12 @@
  * before any row besides those files' own has gone, and a retry finishes.
  */
 
-const { rm, unlink } = require('node:fs/promises');
-const { removeMediaFiles } = require('./mediaRemove');
+const { rm } = require('node:fs/promises');
+// removeDerivedCopies lives with the DELETE routes' file removal since
+// THO-1101, and is re-exported for routes/users.js under its old name.
+const { removeMediaFiles, removeDerivedCopies } = require('./mediaRemove');
 const { removeClip } = require('./mediaClips');
-const {
-  resolveArchivePath, slugSegment, thumbPath,
-} = require('./mediaPaths');
-const { displayPath } = require('./mediaThumbs');
+const { resolveArchivePath, slugSegment } = require('./mediaPaths');
 
 // The user's rows, in the order they can be deleted. Each entry's model is
 // referenced by none of the entries after it without a cascade. Whatever
@@ -162,31 +161,6 @@ async function removeAccountMedia(prisma, userId, {
     return { ok: false, sha256s: [] };
   }
   return { ok: true, sha256s: [...new Set(rows.map((r) => r.sha256))] };
-}
-
-/**
- * Remove the cached thumbnails and display copies of these files, unless
- * another row still has the same bytes (they are keyed by checksum, so two
- * uploads of one photograph share them).
- *
- * The cache is derived and may be deleted at any time, so a failure here is
- * logged and nothing more: the account is already gone.
- */
-async function removeDerivedCopies(prisma, sha256s) {
-  if (!sha256s.length) return;
-  try {
-    const kept = new Set((await prisma.concertMedia.findMany({
-      where: { sha256: { in: sha256s } },
-      select: { sha256: true },
-    })).map((r) => r.sha256));
-    for (const sha of sha256s.filter((s) => !kept.has(s))) {
-      for (const file of [thumbPath(sha), displayPath(sha)]) {
-        await unlink(file).catch((err) => { if (err.code !== 'ENOENT') throw err; });
-      }
-    }
-  } catch (err) {
-    console.error('[account] could not remove cached copies of a deleted account\'s media', err);
-  }
 }
 
 module.exports = {

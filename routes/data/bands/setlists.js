@@ -9,7 +9,7 @@
 const express = require('express');
 const router = express.Router();
 const { body } = require('express-validator');
-const { cleanLineupNames, canonicalBandName } = require('../../../utils/lineupNames');
+const { cleanLineupNames, canonicalBandName, cleanLineupJson, lineupGrew } = require('../../../utils/lineupNames');
 const auth = require('../../../auth/verifyJWT');
 const roleCheck = require('../../../middlewares/roleCheck');
 const prisma = require('../../../prisma/client');
@@ -75,12 +75,19 @@ router.post('/:concertId/enrich-lineup', auth, roleCheck(['ADMIN', 'SYSTEM']), a
     //
     // A post carrying only an event name leaves the lineup alone — it used to
     // write "[]" over whatever the JSON-LD scrape had already found.
+    const stored = await prisma.concert.findUnique({ where: { id: concertId }, select: { name: true, metadata: true } });
     const concertUpdate = {};
-    if (lineup.length > 0) concertUpdate.metadata = JSON.stringify(lineup);
+    // Only a longer bill replaces the stored one, the rule /bulk follows (see
+    // lineupGrew). The enricher can post one stage of a festival, and writing
+    // that over a forty-act bill lost the unlinked names, which are the only
+    // record of a support act nobody has wishlisted.
+    const incomingLineup = JSON.stringify(lineup);
+    if (lineup.length > 0 && lineupGrew(cleanLineupJson(stored?.metadata), incomingLineup)) {
+      concertUpdate.metadata = incomingLineup;
+    }
     if (notify && toLink.length > 0) concertUpdate.notify_pending = true;
     if (event_name) {
-      const existing = await prisma.concert.findUnique({ where: { id: concertId }, select: { name: true } });
-      const currentName = existing?.name || '';
+      const currentName = stored?.name || '';
       // Apply the scraped name if the concert has no name or only a "Band @ Venue" fallback
       if (!currentName || currentName.includes(' @ ') || currentName.includes(' at ')) {
         concertUpdate.name = event_name;

@@ -193,9 +193,10 @@ isolation while the index is shared. Either avoid uploading locally, or point
 `MEDIA_URL_SECRET` exists because `<img src>` and `<video src>` issue their own
 requests and cannot carry an `Authorization` header. The byte routes therefore
 authenticate on a signed token in the query string instead. A token is bound to
-one media id and expires after **six hours**
-(`MEDIA_TOKEN_TTL_SECONDS` in `utils/mediaTokens.js`), so one leaked URL opens
-one file for one afternoon, not the archive.
+one media id and one copy of it (`file`, `play`, `thumb` or `view`), and expires
+after **six hours** (`MEDIA_TOKEN_TTL_SECONDS` in `utils/mediaTokens.js`), so one
+leaked URL opens one copy of one file for one afternoon, not the archive, and a
+thumbnail URL does not open the original.
 
 Rotating the secret invalidates every outstanding URL at once. The only visible
 effect is that images already on someone's screen stop loading until they
@@ -594,7 +595,7 @@ first time, and after any change to the share or the proxy.
 - [ ] Scrub a video, or close the tab mid-download, and confirm the API is still
       up. An abort mid-body used to take the process down with it.
 - [ ] Take a media URL from one account and request it while signed in as
-      another. Expect 403. Wait out the six hours, or hand-edit the expiry, and
+      another. Expect 404. Wait out the six hours, or hand-edit the expiry, and
       expect 401.
 - [ ] Run `rebuild-media-index.js --dry-run` and confirm it reports no drift.
 - [ ] Run the rclone copy. Confirm the files, `concert-media.json` and
@@ -614,7 +615,7 @@ first time, and after any change to the share or the proxy.
 | App will not start | `MEDIA_ROOT` unset at boot — `mediaRoot()` throws rather than guessing |
 | App starts, lists load, but **every** photo and video is blank | Check `archive` in `GET /data/concerts/health` first — it says whether the share is readable and how many owner folders are in it. `MEDIA_ROOT` unset or wrong gives 500s (`mediaRoot()` throws on *use*, not at boot, so listings keep working); a share that **dropped** leaves an empty directory and gives 404s instead. The startup log warns about both. |
 | Tiles 404 while the share is mounted and populated | The row and the file disagree. Both configs share one Postgres with different `MEDIA_ROOT`s, so a file uploaded under one is a permanently broken tile under the other — check the row's `rel_path` against each archive before reaching for the rebuild |
-| Every image 404s or 401s | `MEDIA_URL_SECRET` differs from the one that signed the URLs. The route logs `[media] refused <id>: <reason>`, and the reason names it: `unconfigured`, `signature`, `expired` |
+| Every image 404s or 401s | `MEDIA_URL_SECRET` differs from the one that signed the URLs. The route logs `[media] refused <id>: <reason>`, and the reason names it: `unconfigured`, `signature`, `expired` (`copy` is a URL used on another copy's route, `malformed` one minted before copies were signed) |
 | Images blank with nothing in the API log at all | The browser never sent the request. `CALLBACK_URL` points somewhere unreachable, or it is `http://` on an `https://` page and is dropped as mixed content |
 | Video tiles are permanent placeholders | `.posters/` missing — check it reached Drive, and that the browser extracted a frame at upload |
 | Photos visible on the share, absent in the app | Run the rebuild with `--dry-run`; expect them under "file no sidecar mentions" |

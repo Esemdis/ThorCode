@@ -334,7 +334,17 @@ async function sendWeeklyRecaps(now = new Date()) {
     if (!settings || typeof settings !== "object" || settings.weeklyRecap !== true) continue;
     const timeZone = isTimeZone(settings.timeZone) ? settings.timeZone : "UTC";
 
-    const recap = await weeklyRecap(wishlist.bands, { now, timeZone, weeksAgo: 1, similarFor: wishlist.user_id });
+    // The read is guarded as well as the post: one wishlist whose recap
+    // threw (a bad row, a dropped connection) ended the loop, and every
+    // wishlist after it missed its Monday post.
+    let recap;
+    try {
+      recap = await weeklyRecap(wishlist.bands, { now, timeZone, weeksAgo: 1, similarFor: wishlist.user_id });
+    } catch (err) {
+      result.failed += 1;
+      console.error(`[weeklyRecap] Could not read the recap for wishlist ${wishlist.id}:`, err.message);
+      continue;
+    }
     if (recap.total === 0 && !recap.similar) {
       result.quiet += 1;
       continue;

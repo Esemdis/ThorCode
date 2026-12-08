@@ -25,7 +25,8 @@ const SEARCH_SPACING_MS = 1100;
 /**
  * @param {{ limit?: number, enrich?: Function, gapMs?: number }} [options] - `enrich` is
  *   injectable for tests.
- * @returns {Promise<{ checked: number, updated: number }>}
+ * @returns {Promise<{ checked: number, updated: number, failed: number }>} `failed`
+ *   counts shows whose enrichment or stamp threw, once per show
  */
 async function backfillSetlists({ limit = 50, enrich = enrichConcertBands, gapMs = SEARCH_SPACING_MS } = {}) {
   const concerts = await prisma.concert.findMany({
@@ -47,18 +48,34 @@ async function backfillSetlists({ limit = 50, enrich = enrichConcertBands, gapMs
   });
 
   let updated = 0;
+  let failed = 0;
   for (const concert of concerts) {
     // Setlist.fm's search wants the venue's own date, not a UTC instant —
     // same derivation the route uses when it first tries this at attend time.
     const d = new Date(concert.concert_date);
     const date = `${String(d.getUTCDate()).padStart(2, "0")}-${String(d.getUTCMonth() + 1).padStart(2, "0")}-${d.getUTCFullYear()}`;
-    const { updated: bandsUpdated } = await enrich(concert.id, date, concert.venue, concert.city);
-    if (bandsUpdated > 0) updated += 1;
-    await prisma.concert.update({ where: { id: concert.id }, data: { setlist_checked_at: new Date() } });
+    // A show that throws is still stamped. Unstamped, it stayed first in the
+    // nulls-first order and threw again every day; and the throw ended the
+    // loop, so no show behind it was ever tried.
+    let showFailed = false;
+    try {
+      const { updated: bandsUpdated } = await enrich(concert.id, date, concert.venue, concert.city);
+      if (bandsUpdated > 0) updated += 1;
+    } catch (err) {
+      showFailed = true;
+      console.error(`[setlistBackfill] Enrichment failed for concert ${concert.id}:`, err.message);
+    }
+    try {
+      await prisma.concert.update({ where: { id: concert.id }, data: { setlist_checked_at: new Date() } });
+    } catch (err) {
+      showFailed = true;
+      console.error(`[setlistBackfill] Could not stamp concert ${concert.id}:`, err.message);
+    }
+    if (showFailed) failed += 1;
     if (gapMs) await sleep(gapMs);
   }
 
-  return { checked: concerts.length, updated };
+  return { checked: concerts.length, updated, failed };
 }
 
 module.exports = { backfillSetlists };

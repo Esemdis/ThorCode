@@ -101,7 +101,7 @@ describe('backlinkBandToConcerts', () => {
     const linked = await backlinkBandToConcerts({ bandId: 226, bandName: 'As December Falls', prisma: client });
 
     expect(linked).toEqual([12818]);
-    expect(client.created).toEqual([{ concert: 12818, band: 226 }]);
+    expect(client.created).toEqual([{ concert: 12818, band: 226, created_at: null }]);
   });
 
   it('leaves concerts that have already happened alone', async () => {
@@ -145,7 +145,23 @@ describe('backlinkBandToConcerts', () => {
     const linked = await backlinkBandToConcerts({ bandId: 225, bandName: 'Wind Walkers', prisma: client });
 
     expect(linked).toEqual([1, 2]);
-    expect(client.created).toEqual([{ concert: 1, band: 225 }, { concert: 2, band: 225 }]);
+    expect(client.created).toEqual([{ concert: 1, band: 225, created_at: null }, { concert: 2, band: 225, created_at: null }]);
+  });
+
+  it('writes the links without a created_at, so the email digest does not announce an act that was only back-linked', async () => {
+    // The digest takes a link with a created_at in its window as a newly
+    // joined act. A back-link is a band already on the stored bill getting its
+    // Band row, which is not news, and Discord already stays quiet about it
+    // (notify_pending is never set here). null is what the digest skips.
+    const backlinkNullCreatedClient = clientWith([
+      { id: 40, concert_date: soon, metadata: '["Gojira", "Mastodon"]', bands: [] },
+    ]);
+
+    await backlinkBandToConcerts({ bandId: 300, bandName: 'Mastodon', prisma: backlinkNullCreatedClient });
+
+    expect(backlinkNullCreatedClient.created).toHaveLength(1);
+    expect(backlinkNullCreatedClient.created[0]).toHaveProperty('created_at', null);
+    expect(backlinkNullCreatedClient.created[0].notify_pending).toBeFalsy();
   });
 
   it('writes nothing when no bill names the band', async () => {

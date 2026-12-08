@@ -55,6 +55,8 @@ function unlinkedConcertsNamingBand({ bandId, bandName, concerts }) {
  * being filed for a gig that has not happened yet; rewriting who played a past
  * show is a different decision, and nothing is asking for it.
  *
+ * The links are written without a created_at, so they are never announced.
+ *
  * @param {object} params
  * @param {number} params.bandId
  * @param {unknown} params.bandName
@@ -75,8 +77,15 @@ async function backlinkBandToConcerts({ bandId, bandName, prisma }) {
   // (concert, band) is unique, and a scrape can link the same pair in the gap
   // between the read above and this write. Without skipDuplicates that rejects
   // the whole batch, losing the links that were not duplicates.
+  //
+  // created_at is null on purpose. The email digest reads a newly joined act
+  // off the link's created_at, and a back-link is not news: the band was on the
+  // stored bill all along, only its Band row is new. Left at the column's
+  // default now(), it went out by email as a "joined" act while Discord, which
+  // reads notify_pending (false here), stayed quiet. The digest's
+  // `created_at: { gt: since }` never matches null.
   await prisma.concertBandReference.createMany({
-    data: ids.map((concert) => ({ concert, band: bandId })),
+    data: ids.map((concert) => ({ concert, band: bandId, created_at: null })),
     skipDuplicates: true,
   });
   return ids;

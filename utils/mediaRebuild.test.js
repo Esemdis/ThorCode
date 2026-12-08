@@ -435,3 +435,49 @@ describe('collectArchive meeting a sidecar it cannot read', () => {
     expect(out.noSidecar).toEqual(['user-1/bare']);
   });
 });
+
+describe('planRebuild with a malformed files list (THO-1101)', () => {
+  const attendanceIdsTho1101 = new Map([
+    [attendanceKey('user-1', 8417), 1],
+    [attendanceKey('user-1', 8418), 2],
+  ]);
+
+  it('reports a sidecar with no files array as malformed and plans the next show', () => {
+    // This read data.files.length and threw, which stopped the plan and left
+    // every show after it in walk order unindexed, on restore day.
+    const plan = planRebuild({
+      sidecars: [
+        { relDir: 'user-1/broken', data: { version: 1, concert_id: 8417, user_id: 'user-1', concert: {} } },
+        { relDir: 'user-1/strung', data: { version: 1, concert_id: 8417, user_id: 'user-1', concert: {}, files: 'a.jpg' } },
+        sidecar('user-1/fine', 8418, [entry('b.jpg')]),
+      ],
+      filesOnDisk: { 'user-1/broken': ['a.jpg'], 'user-1/strung': ['a.jpg'], 'user-1/fine': ['b.jpg'] },
+      attendanceIds: attendanceIdsTho1101,
+    });
+
+    expect(plan.malformedEntries).toEqual([
+      { relDir: 'user-1/broken', name: null, reason: 'files is not an array' },
+      { relDir: 'user-1/strung', name: null, reason: 'files is not an array' },
+    ]);
+    // Reported once, not again as unlisted files or an unknown concert.
+    expect(plan.unlistedFiles).toEqual([]);
+    expect(plan.unknownConcerts).toEqual([]);
+    expect(plan.upserts.map((u) => u.rel_path)).toEqual(['user-1/fine/b.jpg']);
+  });
+
+  it('reports a null entry as malformed and indexes its siblings', () => {
+    // entryProblem(null) threw reading `.name`.
+    const plan = planRebuild({
+      sidecars: [sidecar('user-1/show', 8417, [entry('a.jpg'), null, [], entry('c.jpg')])],
+      filesOnDisk: { 'user-1/show': ['a.jpg', 'c.jpg'] },
+      attendanceIds: attendanceIdsTho1101,
+    });
+
+    expect(plan.malformedEntries).toEqual([
+      { relDir: 'user-1/show', name: null, reason: 'entry is not an object' },
+      { relDir: 'user-1/show', name: null, reason: 'entry is not an object' },
+    ]);
+    expect(plan.upserts.map((u) => u.filename)).toEqual(['a.jpg', 'c.jpg']);
+    expect(plan.unlistedFiles).toEqual([]);
+  });
+});

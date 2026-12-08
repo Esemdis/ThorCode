@@ -15,7 +15,7 @@ const auth = require('../../../auth/verifyJWT');
 const roleCheck = require('../../../middlewares/roleCheck');
 const prisma = require('../../../prisma/client');
 const {
-  fail, badRequest, notFound, forbidden, success,
+  fail, badRequest, notFound, success,
 } = require('../../../utils/apiResponse');
 const { signMediaToken, mediaUrls } = require('../../../utils/mediaTokens');
 const { bandMediaOverview } = require('../../../utils/mediaOverview');
@@ -73,7 +73,9 @@ async function sharedUntil(mediaIds) {
 // a festival's worth of tiles would repeat it a hundred times.
 function urlMinter(userId) {
   const base = process.env.CALLBACK_URL;
-  return (mediaId) => mediaUrls(base, mediaId, signMediaToken({ mediaId, userId }));
+  // One token per copy, each opening only the URL it is on; see
+  // verifyMediaToken for the thumbnail URL that used to open the original.
+  return (mediaId) => mediaUrls(base, mediaId, (copy) => signMediaToken({ mediaId, userId, copy }));
 }
 
 router.get(
@@ -85,7 +87,9 @@ router.get(
       const attendanceId = parseInt(req.params.attendanceId, 10);
       const { row, owned } = await ownAttendance(attendanceId, req.user.id);
       if (!row) return notFound(res, 'Attendance not found');
-      if (!owned) return forbidden(res, 'Forbidden');
+      // Not found for somebody else's as for one that does not exist: which
+      // attendance ids exist is not the caller's to learn.
+      if (!owned) return notFound(res, 'Attendance not found');
 
       const mint = urlMinter(req.user.id);
       const rows = await prisma.concertMedia.findMany({
