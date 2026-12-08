@@ -426,3 +426,30 @@ describe('trip item input (THO-1111)', () => {
     expect(prisma.tripItem.update).not.toHaveBeenCalled();
   });
 });
+
+// travel-bag swaps the answer into its list as it is; without bag_rel the item
+// was filed under no bag until a reload.
+describe('a trip item answered by POST or PATCH carries its bag (THO-1126)', () => {
+  const THO1126_BAG_SELECT = { select: { id: true, name: true, brand: true, photo: true } };
+
+  it('asks for the bag when creating an item', async () => {
+    prisma.tripItem.create = vi.fn(async ({ data }) => ({ id: 9, ...data }));
+    await request(app())
+      .post('/travel/trips/1/items')
+      .set(...authHeader({ id: 'user-1' }))
+      .send({ name: 'Socks' })
+      .expect(201);
+
+    expect(prisma.tripItem.create.mock.calls[0][0].include).toEqual({ gear_item_rel: true, bag_rel: THO1126_BAG_SELECT });
+  });
+
+  it('asks for the bag when editing an item', async () => {
+    await request(app())
+      .patch('/travel/trips/1/items/9')
+      .set(...authHeader({ id: 'user-1' }))
+      .send({ name: 'Socks' })
+      .expect(200);
+
+    expect(prisma.tripItem.update.mock.calls[0][0].include).toEqual({ gear_item_rel: true, bag_rel: THO1126_BAG_SELECT });
+  });
+});
