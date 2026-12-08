@@ -38,6 +38,7 @@ const {
   removeDerivedCopies,
 } = require('../utils/accountDeletion');
 const { REGISTRATION_CLOSED_MESSAGE } = require('../utils/accounts');
+const { userSettingsLimitProblem } = require('../utils/userSettingsLimits');
 
 const LOGIN_LIMIT_MESSAGE = 'Too many failed sign-ins. Please wait a few minutes and try again.';
 
@@ -195,6 +196,8 @@ router.patch('/me/settings', auth, async (req, res) => {
       select: { settings: true },
     });
     const merged = { ...(existing?.settings ?? {}), ...settings };
+    const problem = userSettingsLimitProblem(merged);
+    if (problem) return res.status(400).json({ error: problem });
     const user = await prisma.user.update({
       where: { id: userId },
       data: { settings: merged },
