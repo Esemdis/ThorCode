@@ -4,3 +4,10 @@ node_modules
 .git
 .gitignore
 README.md
+# Tests, docs and CI config are not needed at runtime (THO-1117). `**/` is
+# required: a bare `*.test.js` matches only the root. prisma/, scripts/ and
+# services/ stay: the boot and the operator scripts use them.
+**/*.test.js
+test
+docs
+.github

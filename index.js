@@ -10,6 +10,8 @@ const port = process.env.PORT || 4000;
 app.set('trust proxy', 1);
 
 app.use(cors());
+// Public and unauthenticated: keep it ahead of every authed mount (THO-1117).
+app.use(require("./routes/liveness"));
 app.use(express.json({ limit: '10mb' }));
 app.use(express.urlencoded({ extended: true, limit: '10mb' }));
 app.use("/users", require("./routes/users"));
