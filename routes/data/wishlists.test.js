@@ -57,6 +57,8 @@ const EXPECTED_ROUTES = [
   'PATCH /wishlists/:id/bands/:bandId [6]',
   'POST /wishlists [6]',
   'PUT /wishlists/:id [7]',
+  // THO-1110: the owner swaps or drops a leaked webhook without an admin.
+  'PUT /wishlists/:id/discord-webhook [6]',
   'POST /wishlists/:id/bands [8]',
   'DELETE /wishlists/:id/bands/:bandId [6]',
   'DELETE /wishlists/:id [5]',
@@ -2007,6 +2009,104 @@ describe('POST /wishlists', () => {
     const res = await create();
 
     expect(res.status).toBe(500);
+  });
+});
+
+describe('PUT /wishlists/:id/discord-webhook (THO-1110)', () => {
+  // A webhook URL lets anyone post to that channel as the bot, and until this
+  // route only an admin could change one after the wishlist was made.
+  const VALID_HOOK_THO1110 = 'https://discord.com/api/webhooks/123/abc-DEF_9';
+  const putWebhookTho1110 = (body, user = { id: 'user-1', role: 'USER' }) =>
+    request(app).put('/wishlists/7/discord-webhook').set(...authHeader(user)).send(body);
+
+  // These spend the shared write limiter; without a reset the describes after
+  // this one start answering 429.
+  const resetWriteLimitTho1110 = async () => {
+    const { rateLimit } = createRequire(import.meta.url)('./wishlists/shared.js');
+    for (const ip of ['::ffff:127.0.0.1', '127.0.0.1', '::1']) await rateLimit.resetKey(ip);
+  };
+  beforeEach(resetWriteLimitTho1110);
+  afterAll(resetWriteLimitTho1110);
+
+  it('lets a user point their own wishlist at a new webhook, and answers only whether one is set', async () => {
+    prisma.wishlist.findUnique.mockResolvedValue({ id: 7, user_id: 'user-1' });
+    prisma.wishlist.update.mockResolvedValue({ id: 7, name: 'Mine', user_id: 'user-1', discord_webhook: VALID_HOOK_THO1110, bands: [] });
+
+    const res = await putWebhookTho1110({ discord_webhook: VALID_HOOK_THO1110 });
+
+    expect(res.status).toBe(200);
+    expect(prisma.wishlist.update).toHaveBeenCalledWith(expect.objectContaining({
+      where: { id: 7 },
+      data: { discord_webhook: VALID_HOOK_THO1110 },
+    }));
+    expect(res.body.has_discord_webhook).toBe(true);
+    expect(res.body).not.toHaveProperty('discord_webhook');
+    expect(JSON.stringify(res.body)).not.toContain('webhooks/');
+  });
+
+  it('clears the webhook when sent null', async () => {
+    prisma.wishlist.findUnique.mockResolvedValue({ id: 7, user_id: 'user-1' });
+    prisma.wishlist.update.mockResolvedValue({ id: 7, name: 'Mine', user_id: 'user-1', discord_webhook: null, bands: [] });
+
+    const res = await putWebhookTho1110({ discord_webhook: null });
+
+    expect(res.status).toBe(200);
+    expect(prisma.wishlist.update).toHaveBeenCalledWith(expect.objectContaining({
+      where: { id: 7 },
+      data: { discord_webhook: null },
+    }));
+    expect(res.body.has_discord_webhook).toBe(false);
+  });
+
+  it("answers 404 for someone else's wishlist, admin included, and changes nothing", async () => {
+    // 404 rather than the 403 the other id routes give, so a stranger cannot
+    // tell an id that exists from one that does not on the route that decides
+    // where the server posts. No admin exception either.
+    prisma.wishlist.findUnique.mockResolvedValue({ id: 7, user_id: 'user-2' });
+
+    for (const role of ['USER', 'ADMIN']) {
+      const res = await putWebhookTho1110({ discord_webhook: VALID_HOOK_THO1110 }, { id: 'user-1', role });
+      expect(res.status).toBe(404);
+      expect(res.body).toEqual({ error: 'Wishlist not found.' });
+    }
+    expect(prisma.wishlist.update).not.toHaveBeenCalled();
+  });
+
+  it('answers 404 for a wishlist that does not exist', async () => {
+    prisma.wishlist.findUnique.mockResolvedValue(null);
+
+    const res = await putWebhookTho1110({ discord_webhook: VALID_HOOK_THO1110 });
+
+    expect(res.status).toBe(404);
+    expect(res.body).toEqual({ error: 'Wishlist not found.' });
+    expect(prisma.wishlist.update).not.toHaveBeenCalled();
+  });
+
+  it('refuses a URL that is not a Discord webhook, which is the SSRF guard', async () => {
+    // The server POSTs to this URL from /wishlists/notify, so anything but
+    // Discord's own host and path would let a user aim it inside the network.
+    prisma.wishlist.findUnique.mockResolvedValue({ id: 7, user_id: 'user-1' });
+
+    for (const discord_webhook of [
+      'http://169.254.169.254/latest/meta-data/',
+      'https://discord.com.evil.example/api/webhooks/1/a',
+      '',
+    ]) {
+      const res = await putWebhookTho1110({ discord_webhook });
+      expect(res.status).toBe(400);
+    }
+    expect(prisma.wishlist.update).not.toHaveBeenCalled();
+  });
+
+  it('refuses a body without discord_webhook rather than clearing it', async () => {
+    // Only an explicit null clears: a client that dropped the field must not
+    // silently wipe a working webhook.
+    prisma.wishlist.findUnique.mockResolvedValue({ id: 7, user_id: 'user-1' });
+
+    const res = await putWebhookTho1110({});
+
+    expect(res.status).toBe(400);
+    expect(prisma.wishlist.update).not.toHaveBeenCalled();
   });
 });
 

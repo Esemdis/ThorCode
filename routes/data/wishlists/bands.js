@@ -202,6 +202,50 @@ router.put(
   }
 );
 
+// PUT /wishlists/:id/discord-webhook — the owner sets or clears their webhook (THO-1110)
+// A webhook URL is a credential: anyone holding it can post to that channel as
+// the bot. When one leaks, its owner must be able to swap or drop it without
+// an admin, and PUT /wishlists/:id is admin-only. Owner only, no admin
+// exception: an admin has no business repointing someone else's alerts.
+// The key must be present: only an explicit null clears, so a body that lost
+// the field cannot wipe a working webhook. The regex is the SSRF guard.
+router.put(
+  "/wishlists/:id/discord-webhook",
+  [
+    auth,
+    roleCheck(["ADMIN", "USER"]),
+    param("id").isInt().withMessage("Wishlist ID must be an integer"),
+    body("discord_webhook")
+      .exists()
+      .withMessage("Provide discord_webhook: a Discord webhook URL, or null to clear it")
+      .bail()
+      .custom((value) => value === null || validateDiscordWebhook(value)),
+  ],
+  rateLimit,
+  async (req, res) => {
+    try {
+      const errors = validationResult(req);
+      if (!errors.isEmpty()) {
+        return res.status(400).json({ error: "Validation failed", details: errors.array() });
+      }
+
+      if (!(await ownWishlist(req, res, { select: { id: true }, strangerIsMissing: true }))) return;
+
+      const updated = await prisma.wishlist.update({
+        where: { id: parseInt(req.params.id, 10) },
+        data: { discord_webhook: req.body.discord_webhook },
+        include: { bands: true },
+      });
+
+      res.json(toWishlistAnswer(updated));
+    } catch (error) {
+      // The error only, never the body: it holds the webhook URL.
+      console.error("Error updating wishlist webhook:", error);
+      return res.status(500).json(SERVER_ERROR);
+    }
+  }
+);
+
 // POST /wishlists/:id/bands — add a band to the wishlist (with tier)
 router.post(
   "/wishlists/:id/bands",
