@@ -136,3 +136,43 @@ describe('the other closet routes, given a body they cannot store', () => {
     expect(prisma.tripTodo.update).not.toHaveBeenCalled();
   });
 });
+
+describe('a replacement loop (THO-1112)', () => {
+  const loopTentUser = authHeader({ id: 'user-1' });
+  beforeEach(() => {
+    prisma.gearItem.update.mockImplementation(async ({ data }) => ({ id: 3, ...data }));
+    prisma.gearItem.updateMany.mockResolvedValue({ count: 1 });
+  });
+
+  it('refuses A replaced by B when B is already replaced by A', async () => {
+    prisma.gearItem.findFirst.mockResolvedValueOnce({ id: 9, name: 'Tent', category: 'Shelter', replaced_by_id: 3 });
+    await request(gear).patch('/3').set(...loopTentUser).send({ replaced_by_id: 9 }).expect(400);
+    expect(prisma.gearItem.update).not.toHaveBeenCalled();
+    expect(prisma.gearItem.updateMany).not.toHaveBeenCalled();
+  });
+
+  it('refuses a loop further down the chain', async () => {
+    prisma.gearItem.findFirst
+      .mockResolvedValueOnce({ id: 9, name: 'Tent', category: 'Shelter', replaced_by_id: 12 })
+      .mockResolvedValueOnce({ replaced_by_id: 3 });
+    await request(gear).patch('/3').set(...loopTentUser).send({ replaced_by_id: 9 }).expect(400);
+    expect(prisma.gearItem.update).not.toHaveBeenCalled();
+    expect(prisma.gearItem.updateMany).not.toHaveBeenCalled();
+  });
+
+  it('accepts a chain that ends', async () => {
+    prisma.gearItem.findFirst
+      .mockResolvedValueOnce({ id: 9, name: 'Tent', category: 'Shelter', replaced_by_id: 12 })
+      .mockResolvedValueOnce({ replaced_by_id: null });
+    await request(gear).patch('/3').set(...loopTentUser).send({ replaced_by_id: 9 }).expect(200);
+  });
+
+  it('stops walking at the bound', async () => {
+    let id = 100;
+    prisma.gearItem.findFirst.mockResolvedValueOnce({ id: 9, name: 'Tent', category: 'Shelter', replaced_by_id: id });
+    prisma.gearItem.findFirst.mockImplementation(async () => ({ replaced_by_id: ++id }));
+    await request(gear).patch('/3').set(...loopTentUser).send({ replaced_by_id: 9 }).expect(400);
+    expect(prisma.gearItem.findFirst.mock.calls.length).toBeLessThanOrEqual(51);
+    expect(prisma.gearItem.update).not.toHaveBeenCalled();
+  });
+});
