@@ -10,6 +10,11 @@ const { fail } = require("../../utils/apiResponse");
 const { parseReorder, MAX_ENTRIES } = require("../../utils/travel/reorder");
 const { normaliseTripItemInput, isId, VALID_STATUSES } = require("../../utils/travel/tripItemInput");
 
+// travel-bag replaces or appends the row it gets back from POST and PATCH, and
+// groups it by bag_rel; without it the item sat under no bag until a reload
+// (THO-1126). The same four fields GET /travel/trips/:id selects (THO-1064).
+const TRIP_ITEM_BAG_SELECT = { select: { id: true, name: true, brand: true, photo: true } };
+
 router.use(auth);
 router.use(roleCheck(["USER", "ADMIN"]));
 router.use(ownsTrip);
@@ -59,7 +64,7 @@ router.post("/", async (req, res) => {
 
     const item = await prisma.tripItem.create({
       data: { trip_id: req.tripId, ...data, worn: resolvedWorn, per_day: resolvedPerDay },
-      include: { gear_item_rel: true },
+      include: { gear_item_rel: true, bag_rel: TRIP_ITEM_BAG_SELECT },
     });
     res.status(201).json({ data: item });
   } catch (err) {
@@ -147,7 +152,7 @@ router.patch("/:itemId", [
     const item = await prisma.tripItem.update({
       where: { id: parseInt(req.params.itemId, 10), trip_id: req.tripId },
       data,
-      include: { gear_item_rel: true },
+      include: { gear_item_rel: true, bag_rel: TRIP_ITEM_BAG_SELECT },
     });
     res.json({ data: item });
   } catch (err) {
