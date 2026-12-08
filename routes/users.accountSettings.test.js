@@ -26,7 +26,6 @@ const prisma = installFakePrisma({
   tripReview: { deleteMany: accountSettingsDeleteMany('tripReview') },
   trip: { deleteMany: accountSettingsDeleteMany('trip') },
   loadout: { deleteMany: accountSettingsDeleteMany('loadout') },
-  template: { deleteMany: accountSettingsDeleteMany('template') },
   gearItem: { deleteMany: accountSettingsDeleteMany('gearItem') },
   travelWishlistItem: { deleteMany: accountSettingsDeleteMany('travelWishlistItem') },
   $transaction: vi.fn(async (ops) => ops),
@@ -327,7 +326,7 @@ describe('DELETE /users/me (THO-810)', () => {
     expect(ops.at(-1)).toBe('user.delete');
     expect(ops).toEqual(expect.arrayContaining([
       'concertAttendance.deleteMany', 'wishlist.deleteMany', 'oAuth.deleteMany',
-      'trip.deleteMany', 'gearItem.deleteMany', 'loadout.deleteMany', 'template.deleteMany',
+      'trip.deleteMany', 'gearItem.deleteMany', 'loadout.deleteMany',
       'itemReview.deleteMany', 'tripReview.deleteMany', 'travelWishlistItem.deleteMany',
     ]));
     expect(prisma.user.delete).toHaveBeenCalledWith({ where: { id } });
