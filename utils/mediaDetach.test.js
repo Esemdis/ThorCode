@@ -1,9 +1,9 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
-import { mkdtemp, mkdir, writeFile, readdir, stat } from 'node:fs/promises';
+import { mkdtemp, mkdir, writeFile, readdir, stat, access } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
-  countMediaForAttendances, sweepableConcertIds, detachAttendances, undoDetach,
+  countMediaForAttendances, sweepableConcertIds, detachAttendances, undoDetach, withDetach,
 } from './mediaDetach.js';
 
 let root;
@@ -275,5 +275,103 @@ describe('undoDetach', () => {
     expect(await readdir(join(root, 'archive', 'u'))).toEqual(
       expect.arrayContaining(['show', 'a', '_detached']),
     );
+  });
+});
+
+describe('withDetach clears the cache (THO-1122)', () => {
+  // Answers the two reads a detach makes, plus the sha256 lookup that
+  // removeDerivedCopies makes afterwards. `keptShas` are checksums a row
+  // outside the detached show still holds.
+  const fakeDetachPrismaTho1122 = (rows, { keptShas = [] } = {}) => {
+    const prisma = {
+      concertMedia: {
+        findMany: vi.fn(async ({ where }) => {
+          if (where.sha256) return keptShas.filter((s) => where.sha256.in.includes(s)).map((sha256) => ({ sha256 }));
+          if (where.attendance_id.in) return rows.filter((r) => where.attendance_id.in.includes(r.attendance_id));
+          return [];
+        }),
+        deleteMany: vi.fn(async () => ({ count: rows.length })),
+      },
+      $transaction: vi.fn(async (fn) => fn(prisma)),
+    };
+    return prisma;
+  };
+  const cachedTho1122 = (kind, sha) => join(root, 'cache', kind, `${sha}.webp`);
+  const existsTho1122 = (p) => access(p).then(() => true, () => false);
+  const seedTho1122Cache = async (shas) => {
+    for (const kind of ['thumbs', 'display']) {
+      await mkdir(join(root, 'cache', kind), { recursive: true });
+      for (const sha of shas) await writeFile(cachedTho1122(kind, sha), kind);
+    }
+  };
+  const showRowsTho1122 = (shas) => shas.map((sha256, i) => ({
+    attendance_id: 1, rel_path: `u/show/p${i}.jpg`, sha256,
+  }));
+  const detachRunTho1122 = (tx, moved, removedShas) =>
+    detachAttendances(tx, [1], { moved, removedShas });
+
+  beforeEach(async () => {
+    await mkdir(join(root, 'archive', 'u', 'show'), { recursive: true });
+  });
+
+  it('withDetach removes the detached photos\' thumbnails and display copies once the transaction commits', async () => {
+    await seedTho1122Cache(['aaa', 'bbb']);
+    const prisma = fakeDetachPrismaTho1122(showRowsTho1122(['aaa', 'bbb']));
+
+    await withDetach(prisma, detachRunTho1122);
+
+    for (const kind of ['thumbs', 'display']) {
+      expect(await existsTho1122(cachedTho1122(kind, 'aaa'))).toBe(false);
+      expect(await existsTho1122(cachedTho1122(kind, 'bbb'))).toBe(false);
+    }
+  });
+
+  it('withDetach keeps cached copies another row still shares', async () => {
+    // Keyed by checksum: the same photograph on a show that stays shares them.
+    await seedTho1122Cache(['gone', 'shared']);
+    const prisma = fakeDetachPrismaTho1122(showRowsTho1122(['gone', 'shared', 'gone', null]), { keptShas: ['shared'] });
+
+    await withDetach(prisma, detachRunTho1122);
+
+    expect(await existsTho1122(cachedTho1122('thumbs', 'gone'))).toBe(false);
+    expect(await existsTho1122(cachedTho1122('display', 'gone'))).toBe(false);
+    expect(await existsTho1122(cachedTho1122('thumbs', 'shared'))).toBe(true);
+    expect(await existsTho1122(cachedTho1122('display', 'shared'))).toBe(true);
+    // Repeated and null checksums are asked about once, or not at all.
+    expect(prisma.concertMedia.findMany).toHaveBeenCalledWith({
+      where: { sha256: { in: ['gone', 'shared'] } },
+      select: { sha256: true },
+    });
+  });
+
+  it('withDetach leaves the cache alone when the transaction rolls back', async () => {
+    await seedTho1122Cache(['aaa']);
+    const prisma = fakeDetachPrismaTho1122(showRowsTho1122(['aaa']));
+    const boom = new Error('later statement failed');
+
+    await expect(withDetach(prisma, async (tx, moved, removedShas) => {
+      await detachRunTho1122(tx, moved, removedShas);
+      throw boom;
+    })).rejects.toBe(boom);
+
+    expect(await existsTho1122(cachedTho1122('thumbs', 'aaa'))).toBe(true);
+    expect(await existsTho1122(cachedTho1122('display', 'aaa'))).toBe(true);
+  });
+
+  it('withDetach asks nothing of the cache when the transaction detached nothing', async () => {
+    const prisma = fakeDetachPrismaTho1122([]);
+    await expect(withDetach(prisma, async () => 'done')).resolves.toBe('done');
+    expect(prisma.concertMedia.findMany).not.toHaveBeenCalled();
+  });
+
+  it('detachAttendances records the detached checksums for its caller and leaves the cache to it', async () => {
+    await seedTho1122Cache(['aaa']);
+    const prisma = fakeDetachPrismaTho1122(showRowsTho1122(['aaa', null]));
+    const removedShas = [];
+
+    await detachAttendances(prisma, [1], { removedShas });
+
+    expect(removedShas).toEqual(['aaa', null]);
+    expect(await existsTho1122(cachedTho1122('thumbs', 'aaa'))).toBe(true);
   });
 });

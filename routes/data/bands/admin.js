@@ -225,12 +225,12 @@ router.delete('/concerts/:concertId', auth, roleCheck(['ADMIN']), async (req, re
   // restored the media rows and left their folders in _detached — every
   // rel_path pointing at nothing, and no drift reported, because the rebuild
   // skips _detached by design.
-  await withDetach(prisma, async (tx, moved) => {
+  await withDetach(prisma, async (tx, moved, removedShas) => {
     const doomed = await tx.concertAttendance.findMany({
       where: { concert_id: concertId },
       select: { id: true },
     });
-    await detachAttendances(tx, doomed.map((a) => a.id), { moved });
+    await detachAttendances(tx, doomed.map((a) => a.id), { moved, removedShas });
     await tx.concertBandReference.deleteMany({ where: { concert: concertId } });
     await tx.concertAttendance.deleteMany({ where: { concert_id: concertId } });
     await tx.concert.delete({ where: { id: concertId } });
