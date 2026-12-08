@@ -26,12 +26,18 @@ const rateLimit = rateLimiter({
  * asked for. `allowAdmin` lets an admin read someone else's list — only the
  * full wishlist read does that.
  *
+ * `strangerIsMissing` answers someone else's wishlist with the same 404 as one
+ * that does not exist, so the answer neither confirms nor denies that the id is
+ * real. Only the webhook route asks for it (THO-1110): it changes where the
+ * server posts, and a stranger probing ids there should learn nothing. The
+ * other routes keep their 403 until someone decides to make it uniform.
+ *
  * @param {object} req
  * @param {object} res
- * @param {{ select?: object, include?: object, allowAdmin?: boolean }} [options]
+ * @param {{ select?: object, include?: object, allowAdmin?: boolean, strangerIsMissing?: boolean }} [options]
  * @returns {Promise<object|null>}
  */
-async function ownWishlist(req, res, { select, include, allowAdmin = false } = {}) {
+async function ownWishlist(req, res, { select, include, allowAdmin = false, strangerIsMissing = false } = {}) {
   const wishlist = await prisma.wishlist.findUnique({
     where: { id: parseInt(req.params.id, 10) },
     ...(select && { select: { ...select, user_id: true } }),
@@ -42,6 +48,10 @@ async function ownWishlist(req, res, { select, include, allowAdmin = false } = {
     return null;
   }
   if (wishlist.user_id !== req.user.id && !(allowAdmin && req.user.role === "ADMIN")) {
+    if (strangerIsMissing) {
+      res.status(404).json({ error: "Wishlist not found." });
+      return null;
+    }
     res.status(403).json({ error: "That wishlist is not yours." });
     return null;
   }
