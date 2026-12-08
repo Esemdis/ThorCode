@@ -9,7 +9,8 @@
 const express = require('express');
 const router = express.Router();
 const { body } = require('express-validator');
-const { cleanLineupNames, canonicalBandName, cleanLineupJson, lineupGrew } = require('../../../utils/lineupNames');
+const { cleanLineupNames, cleanLineupJson, lineupGrew } = require('../../../utils/lineupNames');
+const { loadBandMatcher } = require('../../../utils/bandLookup');
 const auth = require('../../../auth/verifyJWT');
 const roleCheck = require('../../../middlewares/roleCheck');
 const prisma = require('../../../prisma/client');
@@ -34,8 +35,8 @@ router.post('/:concertId/enrich-lineup', auth, roleCheck(['ADMIN', 'SYSTEM']), a
   }
 
   try {
-    const [allBands, existing] = await Promise.all([
-      prisma.band.findMany({ select: { id: true, name: true } }),
+    const [matcher, existing] = await Promise.all([
+      loadBandMatcher(prisma),
       prisma.concertBandReference.findMany({
         where: { concert: concertId },
         select: { band: true },
@@ -51,18 +52,8 @@ router.post('/:concertId/enrich-lineup', auth, roleCheck(['ADMIN', 'SYSTEM']), a
     // storing, or a support act on the wishlist stays an unlinked string.
     const lineup = cleanLineupNames(band_names);
 
-    // Matched on the canonical form rather than a similarity score. The score
-    // this replaced put "Alestorm" on "Halestorm" at 0.93 and "Nothing" on
-    // "Nothing More" at 0.75 — close enough to link, different enough to put a
-    // show on the map that the band is not playing.
-    const bandsByCanonical = new Map();
-    for (const band of allBands) {
-      const key = canonicalBandName(band.name);
-      if (key && !bandsByCanonical.has(key)) bandsByCanonical.set(key, band);
-    }
-
     for (const name of lineup) {
-      const match = bandsByCanonical.get(canonicalBandName(name));
+      const match = matcher.match(name);
       if (match && !existingIds.has(match.id)) {
         toLink.push(match.id);
         existingIds.add(match.id);
