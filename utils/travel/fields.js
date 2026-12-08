@@ -41,12 +41,23 @@ function text(value, max) {
   return trimmed || null;
 }
 
-/** A calendar date, or null. Undefined means "does not parse". */
+/**
+ * A calendar day, or null. Undefined means "not a real YYYY-MM-DD day".
+ * `new Date('2026-02-31')` rolled over to 3 March and the wrong day was stored
+ * in a @db.Date column, so the string is read back off a UTC-midnight instant
+ * and must round-trip. UTC midnight cannot be shifted by any zone, which makes
+ * this the one safe use of toISOString for a calendar day. A Date instance is
+ * kept when valid (JSON never produces one).
+ */
 function date(value) {
   if (blank(value)) return null;
-  if (typeof value !== 'string' && !(value instanceof Date)) return undefined;
-  const d = new Date(value);
-  return Number.isNaN(d.getTime()) ? undefined : d;
+  if (value instanceof Date) return Number.isNaN(value.getTime()) ? undefined : value;
+  if (typeof value !== 'string') return undefined;
+  const s = value.trim();
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(s)) return undefined;
+  const d = new Date(`${s}T00:00:00.000Z`);
+  if (Number.isNaN(d.getTime()) || d.toISOString().slice(0, 10) !== s) return undefined;
+  return d;
 }
 
 /** A number from `min` to `max`, or null. Undefined means out of range or not a number. */

@@ -27,6 +27,10 @@ describe('normaliseTripInput refuses what used to become a 500', () => {
     [{ name: '' }, /name/],
     [{ name: 'x'.repeat(201) }, /name/],
     [{ name: 'x', start_date: 'not a date' }, /start_date/],
+    // new Date rolled these over to 3 March / 1 March and stored the wrong day.
+    [{ name: 'x', start_date: '2026-02-31' }, /start_date/],
+    [{ name: 'x', start_date: 'Feb 31 2026' }, /start_date/],
+    [{ name: 'x', end_date: '2026-02-29' }, /end_date/],
     [{ name: 'x', start_date: '2026-10-05', end_date: '2026-10-01' }, /ends before/],
     [{ name: 'x', tags: 'city' }, /tags/],
     [{ name: 'x', tags: [1] }, /tags/],
@@ -58,5 +62,11 @@ describe('normaliseTripInput size limits (THO-981)', () => {
   it('refuses more than 50 tags', () => {
     const tripTagsTho981 = Array.from({ length: 51 }, (_, i) => `t${i}`);
     expect(normaliseTripInput({ tags: tripTagsTho981 }, { partial: true }).error).toMatch(/tags/);
+  });
+});
+
+describe('normaliseTripInput keeps a leap day (THO-1112)', () => {
+  it('accepts 29 February in a leap year', () => {
+    expect(normaliseTripInput({ name: 'x', start_date: '2024-02-29' }).data.start_date).toEqual(new Date('2024-02-29'));
   });
 });

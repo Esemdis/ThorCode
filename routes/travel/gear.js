@@ -16,6 +16,11 @@ router.use(roleCheck(["USER", "ADMIN"]));
 // Fields that describe "the same product" and should stay in sync across every
 // identical copy (same name+brand+model) a user owns. Per-copy realities — fill
 // level, worn, sort position, essential/retired/review status — are excluded.
+// How far a replaced_by_id walk follows B's chain before giving up. A real
+// "replaced by" history is a handful of items; the bound only keeps a long
+// stored loop (or a hostile one) from costing a query per row forever.
+const REPLACEMENT_CHAIN_MAX = 50;
+
 const SYNCED_FIELDS = ["name", "model", "brand", "category", "dimensions", "tags", "notes", "url", "photo", "retail_price", "bought_for", "currency", "price_irrelevant"];
 
 // GET /travel/gear/usage-stats — trip usage summary for all gear items
@@ -152,9 +157,30 @@ router.patch("/:id", param("id").isInt(), async (req, res) => {
         // attacker controls, and reads of their own gear leak the target's name/brand/model.
         replacement = await prisma.gearItem.findFirst({
           where: { id: replacedById, user_id: req.user.id },
-          select: { id: true, name: true, category: true },
+          select: { id: true, name: true, category: true, replaced_by_id: true },
         });
         if (!replacement) return res.status(400).json({ error: "replaced_by_id must reference your own gear item" });
+        // A -> B while B -> A (or B -> C -> A) closes a loop that every "what
+        // replaced this" walk follows forever; the self-loop check above only
+        // catches the one-item case.
+        const thisId = parseInt(req.params.id, 10);
+        const seen = new Set([replacedById]);
+        let next = replacement.replaced_by_id;
+        let steps = 0;
+        while (next != null) {
+          if (next === thisId || seen.has(next)) {
+            return res.status(400).json({ error: "A gear item cannot be replaced by something it replaces" });
+          }
+          if (++steps > REPLACEMENT_CHAIN_MAX) {
+            return res.status(400).json({ error: "That replacement chain is too long" });
+          }
+          seen.add(next);
+          const row = await prisma.gearItem.findFirst({
+            where: { id: next, user_id: req.user.id },
+            select: { replaced_by_id: true },
+          });
+          next = row?.replaced_by_id ?? null;
+        }
         data.replaced_by_id = replacedById;
       }
     }
