@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { textList, jsonObject, NOTE_MAX_LENGTH, text } from './fields.js';
+import { textList, jsonObject, NOTE_MAX_LENGTH, text, date } from './fields.js';
 
 describe('textList limits (THO-981)', () => {
   it('behaves as before when given no limits', () => {
@@ -38,5 +38,34 @@ describe('the shared note cap', () => {
     expect(NOTE_MAX_LENGTH).toBe(10000);
     expect(text(` ${'x'.repeat(10000)} `, NOTE_MAX_LENGTH)).toHaveLength(10000);
     expect(text('x'.repeat(10001), NOTE_MAX_LENGTH)).toBe(undefined);
+  });
+});
+
+describe('date accepts only a real calendar day (THO-1112)', () => {
+  it('refuses 31 February, which new Date rolled over to 3 March', () => {
+    expect(date('2026-02-31')).toBe(undefined);
+  });
+
+  it('refuses a day that is not written YYYY-MM-DD', () => {
+    for (const v of ['Feb 31 2026', 'Oct 1 2026', '2026-10-01T00:00:00Z', '2026-1-5', 5]) expect(date(v)).toBe(undefined);
+  });
+
+  it('keeps 29 February only in a leap year', () => {
+    expect(date('2024-02-29')).toEqual(new Date('2024-02-29'));
+    expect(date('2026-02-29')).toBe(undefined);
+  });
+
+  it('answers a real day as UTC midnight', () => {
+    expect(date(' 2026-10-01 ')).toEqual(new Date('2026-10-01'));
+  });
+
+  it('keeps a valid Date and refuses an invalid one', () => {
+    const d = new Date('2026-10-01');
+    expect(date(d)).toBe(d);
+    expect(date(new Date('nope'))).toBe(undefined);
+  });
+
+  it('reads blank as null', () => {
+    expect([date(null), date(undefined), date('')]).toEqual([null, null, null]);
   });
 });
