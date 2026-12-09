@@ -25,7 +25,7 @@ const auth = require('../../../auth/verifyJWT');
 const roleCheck = require('../../../middlewares/roleCheck');
 const prisma = require('../../../prisma/client');
 const {
-  fail, badRequest, notFound, success, error,
+  fail, badRequest, notFound, conflict, success, error,
 } = require('../../../utils/apiResponse');
 const {
   uniqueFilename, resolveArchivePath, slugSegment, posterPath, printableName,
@@ -33,7 +33,9 @@ const {
 const { showDirForAttendance, lockFolderChoice } = require('../../../utils/mediaShowDir');
 const { capturedAtFor } = require('../../../utils/mediaCapture');
 const { exifCapturedAtOfFile } = require('../../../utils/exifCapturedAt');
-const { emptySidecar, upsertFile, readSidecar, updateSidecar } = require('../../../utils/mediaSidecar');
+const {
+  emptySidecar, upsertFile, readSidecar, updateSidecar, assertSidecarFiles, MALFORMED_SIDECAR,
+} = require('../../../utils/mediaSidecar');
 const {
   kindForMime, extensionForMime, posterProblem, MAX_FILE_BYTES, MAX_FILES_PER_REQUEST,
 } = require('../../../utils/mediaTypes');
@@ -328,7 +330,7 @@ router.post(
       // Read here only to seed `taken` below. The entries this request adds go
       // onto a fresh read inside updateSidecar, because a second upload to the
       // same show can land between these two points.
-      const sidecar = (await readSidecar(absDir)) ?? emptySidecar(seed);
+      const sidecar = assertSidecarFiles((await readSidecar(absDir)) ?? emptySidecar(seed));
 
       // Seeded from the directory itself, not only from the two indexes. A
       // file that is on disk but in neither of them was invisible to
@@ -578,6 +580,7 @@ router.post(
       return undefined;
     } catch (err) {
       await cleanup();
+      if (err.code === MALFORMED_SIDECAR) return conflict(res, err.message);
       return fail(res, err, { context: 'POST /attendances/:attendanceId/media' });
     } finally {
       // Must run on every path. A lock that is taken and not handed back
