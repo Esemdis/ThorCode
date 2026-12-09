@@ -25,7 +25,7 @@ const { resolveArchivePath } = require('../utils/mediaPaths');
 const { archiveStatus } = require('../utils/mediaHealth');
 const { exifCapturedAtOfFile } = require('../utils/exifCapturedAt');
 const { capturedAtFor } = require('../utils/mediaCapture');
-const { updateSidecar, upsertFile } = require('../utils/mediaSidecar');
+const { updateSidecar, upsertFile, assertSidecarFiles } = require('../utils/mediaSidecar');
 const { showDir } = require('../utils/mediaMissing');
 
 const dryRun = process.argv.includes('--dry-run');
@@ -143,6 +143,7 @@ async function main() {
       // No sidecar to update means the show folder is not what the index thinks
       // it is, which is find-missing-media.js's finding rather than this one's.
       if (!current) return null;
+      assertSidecarFiles(current);
       let next = current;
       for (const entry of current.files) {
         const iso = times.get(entry.name);
