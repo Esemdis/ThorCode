@@ -195,7 +195,11 @@ router.patch('/me/settings', auth, async (req, res) => {
       where: { id: userId },
       select: { settings: true },
     });
-    const merged = { ...(existing?.settings ?? {}), ...settings };
+    // THO-1129: the Json column can hold a string or an array, and spreading one
+    // gives numbered keys that get written back (and trip the key bound).
+    const stored = existing?.settings;
+    const base = stored && typeof stored === 'object' && !Array.isArray(stored) ? stored : {};
+    const merged = { ...base, ...settings };
     const problem = userSettingsLimitProblem(merged);
     if (problem) return res.status(400).json({ error: problem });
     const user = await prisma.user.update({

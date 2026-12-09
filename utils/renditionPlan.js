@@ -22,6 +22,8 @@
 // A marker rather than a retry. A clip ffmpeg cannot read will not become
 // readable on the next pass, and a service that retried it every interval would
 // spend every interval failing on the same file and never reach the rest.
+const { sidecarFilesProblem } = require('./mediaSidecar');
+
 const FAILED_SUFFIX = '.failed';
 
 // Written under a temp name and renamed, for the same reason the sidecar and
@@ -299,8 +301,6 @@ function entryNameProblem(name) {
   return null;
 }
 
-const isPlainEntry = (f) => f !== null && typeof f === 'object' && !Array.isArray(f);
-
 /**
  * What one show needs: the clips still to encode, the entries refused, or a
  * reason to skip the show entirely.
@@ -319,11 +319,9 @@ const isPlainEntry = (f) => f !== null && typeof f === 'object' && !Array.isArra
  */
 function showPlan(sidecar, webDirEntries) {
   if (!sidecar) return { skip: null, jobs: [], refused: [] };
+  const problem = sidecarFilesProblem(sidecar);
+  if (problem) return { skip: problem, jobs: [], refused: [] };
   const { files } = sidecar;
-  if (!Array.isArray(files)) return { skip: 'files is not an array', jobs: [], refused: [] };
-  if (!files.every(isPlainEntry)) {
-    return { skip: 'files holds an entry that is not an object', jobs: [], refused: [] };
-  }
   const have = new Set(webDirEntries);
   const refused = [];
   const jobs = files
