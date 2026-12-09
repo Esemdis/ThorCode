@@ -8,13 +8,49 @@
  * can only tell you "band 92" is not a restore.
  */
 
-const { readFile, writeFile, rename, unlink } = require('node:fs/promises');
+const { open, writeFile, rename, unlink } = require('node:fs/promises');
 const { randomBytes } = require('node:crypto');
 const path = require('node:path');
 const { serialise } = require('./serialQueue');
 
 const SIDECAR_NAME = 'concert-media.json';
 const SIDECAR_VERSION = 1;
+
+// A real show's sidecar is a few hundred KB at most. The cap is only there so
+// a runaway or hand-pasted file cannot be read whole into memory and parsed on
+// every request that touches the show (THO-1124).
+const MAX_SIDECAR_BYTES = 10 * 1024 * 1024;
+const MALFORMED_SIDECAR = 'MALFORMED_SIDECAR';
+
+const isPlainEntry = (f) => f !== null && typeof f === 'object' && !Array.isArray(f);
+
+/**
+ * What is wrong with a sidecar's `files`, or null. The strings are the skip
+ * reasons showPlan has always given (THO-1101), kept identical.
+ */
+function sidecarFilesProblem(sidecar) {
+  if (!sidecar) return null;
+  if (!Array.isArray(sidecar.files)) return 'files is not an array';
+  if (!sidecar.files.every(isPlainEntry)) return 'files holds an entry that is not an object';
+  return null;
+}
+
+// Coded and 409, so a route answers "fix the file" instead of a 500 from a
+// TypeError three calls deep. No absolute path: the message reaches the client.
+function malformedSidecarError(problem) {
+  const err = new Error(
+    `${SIDECAR_NAME} for this show is malformed (${problem}); fix it by hand or run the rebuild`,
+  );
+  err.code = MALFORMED_SIDECAR;
+  err.status = 409;
+  return err;
+}
+
+function assertSidecarFiles(sidecar) {
+  const problem = sidecarFilesProblem(sidecar);
+  if (problem) throw malformedSidecarError(problem);
+  return sidecar;
+}
 
 function emptySidecar({ concertId, userId, concert }) {
   return {
@@ -37,21 +73,37 @@ function emptySidecar({ concertId, userId, concert }) {
 const sortFiles = (files) => [...files].sort((a, b) => a.name.localeCompare(b.name));
 
 function upsertFile(sidecar, entry) {
+  assertSidecarFiles(sidecar);
   const rest = sidecar.files.filter((f) => f.name !== entry.name);
   return { ...sidecar, files: sortFiles([...rest, entry]) };
 }
 
 function removeFile(sidecar, filename) {
+  assertSidecarFiles(sidecar);
   return { ...sidecar, files: sidecar.files.filter((f) => f.name !== filename) };
 }
 
 async function readSidecar(showDirAbs) {
-  let raw;
+  let fh;
   try {
-    raw = await readFile(path.join(showDirAbs, SIDECAR_NAME), 'utf8');
+    fh = await open(path.join(showDirAbs, SIDECAR_NAME), 'r');
   } catch (err) {
     if (err.code === 'ENOENT') return null;
     throw err;
+  }
+  let raw;
+  try {
+    // Sized before it is read, so an oversized file is never held in memory.
+    // No shape check here on purpose: the rebuild reads sidecars through this
+    // and refuses bad entries one by one (THO-1101); a check here would turn
+    // that into refusing the whole show. Writers assert instead.
+    const { size } = await fh.stat();
+    if (size > MAX_SIDECAR_BYTES) {
+      throw malformedSidecarError(`it is ${size} bytes, over the ${MAX_SIDECAR_BYTES}-byte cap and too large to read`);
+    }
+    raw = await fh.readFile('utf8');
+  } finally {
+    await fh.close();
   }
   const parsed = JSON.parse(raw);
   // Reading a shape we do not understand and writing rows from it is worse than
@@ -118,6 +170,7 @@ async function updateSidecar(showDirAbs, mutate) {
 }
 
 module.exports = {
-  SIDECAR_NAME, SIDECAR_VERSION,
+  SIDECAR_NAME, SIDECAR_VERSION, MAX_SIDECAR_BYTES, MALFORMED_SIDECAR,
+  isPlainEntry, sidecarFilesProblem, malformedSidecarError, assertSidecarFiles,
   emptySidecar, upsertFile, removeFile, readSidecar, writeSidecar, updateSidecar,
 };

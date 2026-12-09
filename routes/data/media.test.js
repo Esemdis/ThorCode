@@ -687,6 +687,30 @@ describe('POST /attendances/:id/media', () => {
     expect(await readdir(join(root, 'incoming')).catch(() => [])).toEqual([]);
   });
 
+  it('answers 409, not 500, when the show\'s sidecar has a null entry, and sweeps the temp files (THO-1124)', async () => {
+    // A hand edit left `files: [null]`; upsertFile then threw a TypeError that
+    // came back as a 500 with no hint of what to fix.
+    const dir = join(root, 'archive', 'user-1', '2026-06-12 Oslo - Gojira');
+    await mkdir(dir, { recursive: true });
+    // Owned by this show: a sidecar naming another concert would send the
+    // upload to a different folder and never reach it.
+    await writeFile(join(dir, 'concert-media.json'), JSON.stringify({
+      version: 1, concert_id: 8417, user_id: 'user-1', files: [null],
+    }));
+
+    const res = await request(app())
+      .post('/data/concerts/attendances/1/media')
+      .set(...authHeader(admin))
+      .field('band_id', '92')
+      .attach('files', jpeg(), 'IMG_1.jpg')
+      .expect(409);
+
+    expect(res.body.error).toMatch(/concert-media\.json for this show is malformed \(files holds an entry that is not an object\)/);
+    expect(res.body.error).not.toContain(root);
+    expect(prisma.concertMedia.create).not.toHaveBeenCalled();
+    expect(await readdir(join(root, 'incoming')).catch(() => [])).toEqual([]);
+  });
+
   it('keeps the sidecar in step with disk when a later file in the batch fails to insert', async () => {
     // Probed directly: forcing the second file's insert to throw used to leave
     // its bytes renamed into the show folder and the first file's row in
@@ -2045,6 +2069,34 @@ describe('PATCH /media', () => {
     expect(prisma.concertMedia.update).toHaveBeenCalled();
     const sidecar = JSON.parse(await readFile(join(dir, 'concert-media.json'), 'utf8'));
     expect(sidecar.files[0]).toMatchObject({ band_id: 92, band_name: 'Gojira', caption: 'stage dive' });
+  });
+
+  it('answers 409, not 500, when the sidecar of the show holds a null entry (THO-1124)', async () => {
+    const dir = join(root, 'archive', 'user-1', '2026-06-12 Oslo - Gojira');
+    await mkdir(dir, { recursive: true });
+    await writeFile(join(dir, 'concert-media.json'), JSON.stringify({ version: 1, files: [null] }));
+    prisma.concertMedia.findMany = vi.fn(async () => [
+      { id: 5, attendance_id: 1, rel_path: 'user-1/2026-06-12 Oslo - Gojira/IMG_1.jpg', filename: 'IMG_1.jpg',
+        kind: 'PHOTO', sha256: 'h5', bytes: 1234, width: null, height: null, duration_ms: null,
+        caption: null, taken_at: null, band_id: null,
+        attendance_rel: {
+          wishlist_rel: { user_id: 'user-1' },
+          concert_rel: {
+            id: 8417, concert_date: new Date('2026-06-12T19:00:00Z'), venue: 'Sentrum Scene', city: 'Oslo', country: 'NO',
+            bands: [{ band_rel: { id: 92, name: 'Gojira' } }],
+          },
+        } },
+    ]);
+    prisma.concertMedia.update = vi.fn(async ({ data }) => ({ id: 5, ...data }));
+    prisma.$transaction = vi.fn(async (fns) => Promise.all(fns.map((f) => (typeof f === 'function' ? f() : f))));
+
+    const res = await request(app())
+      .patch('/data/concerts/media')
+      .set(...authHeader({ id: 'user-1' }))
+      .send({ ids: [5], band_id: 92 })
+      .expect(409);
+
+    expect(res.body.error).toMatch(/malformed/);
   });
 
   it('refuses to touch a file that is not the caller\'s', async () => {
