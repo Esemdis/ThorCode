@@ -348,7 +348,7 @@ router.put(
       // is the account's, not this browser's.
       if (isTimeZone(req.body?.tz)) {
         const user = await prisma.user.findUnique({ where: { id: req.user.id }, select: { settings: true } });
-        const settings = user?.settings && typeof user.settings === "object" ? user.settings : {};
+        const settings = user?.settings && typeof user.settings === "object" && !Array.isArray(user.settings) ? user.settings : {};
         if (!isTimeZone(settings.timeZone)) {
           await prisma.user.update({ where: { id: req.user.id }, data: { settings: { ...settings, timeZone: req.body.tz } } });
         }
