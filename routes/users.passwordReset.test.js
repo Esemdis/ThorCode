@@ -175,6 +175,26 @@ describe('POST /users/password/forgot', () => {
     expect(prisma.passwordReset.deleteMany).toHaveBeenCalledWith({ where: { token_hash: stored } });
   });
 
+  // THO-1152: SYSTEM is the sync service's machine user and signs in only
+  // with a minted token; a reset link would give it a password. The answer
+  // must still match every other address's.
+  it('sends and stores nothing for the SYSTEM account, and answers the same body', async () => {
+    const email = resetTestAddress();
+    const send = vi.spyOn(mail, 'sendPasswordResetEmail').mockResolvedValue({ data: { id: 'm' } });
+    prisma.user.findMany.mockResolvedValue([resetTestAccount(email, { role: 'SYSTEM' })]);
+    prisma.passwordReset.upsert.mockResolvedValue({});
+
+    const res = await forgot(email);
+
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual(FORGOT_BODY);
+    // Let the background issue run past the lookup before asserting it did nothing.
+    await vi.waitFor(() => expect(prisma.user.findMany).toHaveBeenCalled());
+    await new Promise((r) => setTimeout(r, 20));
+    expect(prisma.passwordReset.upsert).not.toHaveBeenCalled();
+    expect(send).not.toHaveBeenCalled();
+  });
+
   it('sends nothing and stores nothing when CONCERT_MAP_URL is not set', async () => {
     delete process.env.CONCERT_MAP_URL;
     const email = resetTestAddress();
@@ -261,6 +281,24 @@ describe('POST /users/password/reset', () => {
     expect(await bcrypt.compare(NEW_PASSWORD, data.password_hash)).toBe(true);
     // Answers with no token: a reset signs nobody in.
     expect(res.body.data.token).toBeUndefined();
+  });
+
+  // THO-1152: an email change asked for before the reset (perhaps by whoever
+  // the reset is meant to lock out) would otherwise still complete after it.
+  it("a reset cancels the account's pending email change", async () => {
+    const token = 'reset-token-cancels-email-change';
+    prisma.passwordReset.findUnique.mockResolvedValue(live());
+    // Each write returns its own name, so the one transaction call shows which writes went in it.
+    prisma.passwordReset.delete.mockReturnValue('passwordReset.delete');
+    prisma.user.update.mockReturnValue('user.update');
+    prisma.emailVerification.deleteMany.mockReturnValue('emailVerification.deleteMany');
+
+    const res = await reset({ token, password: NEW_PASSWORD });
+
+    expect(res.status).toBe(200);
+    expect(prisma.emailVerification.deleteMany).toHaveBeenCalledWith({ where: { user_id: 'u-reset' } });
+    expect(prisma.$transaction).toHaveBeenCalledTimes(1);
+    expect(prisma.$transaction).toHaveBeenCalledWith(['passwordReset.delete', 'user.update', 'emailVerification.deleteMany']);
   });
 
   // THO-898: the reset is the flow that ends a thief's session. The token's
