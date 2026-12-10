@@ -23,7 +23,6 @@ model User {
   oauth                      OAuth[]                    @relation("UserOauth")
   wishlists                  Wishlist?                  @relation("UserWishlists")
   trips                      Trip[]                     @relation("UserTrips")
-  templates                  Template[]                 @relation("UserTemplates")
   gear_items                 GearItem[]                 @relation("UserGearItems")
   travel_wishlist            TravelWishlistItem[]       @relation("UserTravelWishlist")
   loadouts                   Loadout[]                  @relation("UserLoadouts")
@@ -692,33 +691,6 @@ model TripItem {
   @@index([bag_id])
   @@index([gear_item_id])
   @@index([trip_id])
-}
-
-model Template {
-  id          Int            @id @default(autoincrement())
-  user_id     String
-  name        String         @db.VarChar(200)
-  description String?        @db.Text
-  created_at  DateTime       @default(now())
-  updated_at  DateTime       @updatedAt
-  user_rel    User           @relation("UserTemplates", fields: [user_id], references: [id])
-  items       TemplateItem[]
-
-  @@index([user_id])
-}
-
-model TemplateItem {
-  id           Int      @id @default(autoincrement())
-  template_id  Int
-  name         String   @db.VarChar(200)
-  category     String?  @db.VarChar(100)
-  note         String?  @db.Text
-  url          String?  @db.VarChar(500)
-  sort_order   Int      @default(0)
-  created_at   DateTime @default(now())
-  template_rel Template @relation(fields: [template_id], references: [id], onDelete: Cascade)
-
-  @@index([template_id])
 }
 
 model GearItem {
