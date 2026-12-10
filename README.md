@@ -5,10 +5,9 @@ The Express API behind two personal apps:
 - **[concert-map](https://github.com/esemdis/concert-map)** tracks bands, their upcoming shows, the shows you went to, and the photos and videos from them.
 - **travel-bag** plans trips: places, day routes, packing, gear and reviews.
 
-The API runs as one Node process against Postgres through Prisma. Two other services do work for it:
+The API runs as one Node process against Postgres through Prisma. One other service does work for it:
 
 - **[python-crohn](https://github.com/esemdis/python-crohn)** scrapes concerts from Songkick and Bandsintown, and fetches setlists and weather. It posts the results back here.
-- **[route-planner](https://github.com/esemdis/route-planner)** solves a trip's day-by-day route.
 
 ## What is in it
 
