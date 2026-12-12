@@ -20,7 +20,7 @@
   },
   "license": "ISC",
   "dependencies": {
-    "@google/genai": "^3.7.0",
+    "@google/genai": "^3.8.0",
     "@prisma/client": "^6.9.0",
     "axios": "^1.22.0",
     "bcrypt": "^6.0.0",
@@ -34,7 +34,7 @@
     "multer": "^2.0.0",
     "node-cron": "^4.6.0",
     "prisma": "^6.9.0",
-    "resend": "^6.41.0",
+    "resend": "^6.43.0",
     "sharp": "^0.35.6"
   },
   "devDependencies": {
