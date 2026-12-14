@@ -2,8 +2,8 @@ const { canonicalBandName } = require('./lineupNames');
 
 /**
  * Reads every band once and answers which stored band a name is, by canonical
- * name. The one place the rule lives, for /bulk, enrich-lineup and
- * findBandByCanonicalName.
+ * name. The one place the rule lives, for /bulk, enrich-lineup, the lineup add
+ * and findBandByCanonicalName.
  *
  * Matched on the canonical form rather than a similarity score. The score this
  * replaced put "Alestorm" on "Halestorm" at 0.93 and "Nothing" on "Nothing
