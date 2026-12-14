@@ -53,6 +53,15 @@ describe('POST /travel/gear', () => {
 });
 
 describe('PATCH /travel/gear/:id', () => {
+  // Express 5 leaves req.body undefined when no body is sent.
+  it('answers a request with no body with 400, not a 500, and writes nothing', async () => {
+    const res = await request(gear).patch('/3').set(...user);
+
+    expect(res.status).toBe(400);
+    expect(res.body.error).toMatch(/JSON object/);
+    expect(prisma.gearItem.update).not.toHaveBeenCalled();
+  });
+
   it('renames every copy of the same product, found by what it was called before', async () => {
     const res = await request(gear).patch('/3').set(...user).send({ name: 'Daypack' });
 
