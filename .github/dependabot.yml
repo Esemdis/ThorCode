@@ -9,6 +9,14 @@ updates:
     schedule:
       interval: weekly
     open-pull-requests-limit: 5
+    # Prisma 7 needs a prisma.config, a driver adapter and a new drift check, and
+    # production boots with `migrate deploy`: a hand-written change, not a bump
+    # (THO-1090). The two packages must move together, so ignore both.
+    ignore:
+      - dependency-name: prisma
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "@prisma/client"
+        update-types: ["version-update:semver-major"]
     groups:
       npm-minor-and-patch:
         update-types:
