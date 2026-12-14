@@ -9,7 +9,7 @@
 
 const path = require('node:path');
 const { resolveArchivePath } = require('./mediaPaths');
-const { updateSidecar } = require('./mediaSidecar');
+const { updateSidecar, assertSidecarFiles } = require('./mediaSidecar');
 
 /**
  * @param {string[]} relPaths - rel_path of every file that was tagged with the band
@@ -26,6 +26,7 @@ async function untagBandInSidecars(relPaths, bandId, { update = updateSidecar } 
       await update(resolveArchivePath(dir), (current) => {
         // Gone — a show detached in the same delete, say. Nothing to write.
         if (!current) return null;
+        assertSidecarFiles(current);
         let changed = false;
         const files = current.files.map((f) => {
           if (f.band_id !== bandId) return f;
@@ -63,6 +64,7 @@ async function retagBandInSidecars(relPaths, fromId, to, { update = updateSideca
     try {
       await update(resolveArchivePath(dir), (current) => {
         if (!current) return null;
+        assertSidecarFiles(current);
         let changed = false;
         const files = current.files.map((f) => {
           if (f.band_id !== fromId) return f;

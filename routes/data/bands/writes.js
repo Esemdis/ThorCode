@@ -247,7 +247,7 @@ router.post(
     // withDetach, not $transaction: the folder renames inside are the one
     // part of this that Postgres cannot roll back, and a rollback that leaves
     // them in _detached is invisible to the rebuild.
-    await withDetach(prisma, async (tx, moved) => {
+    await withDetach(prisma, async (tx, moved, removedShas) => {
       await tx.concertBandReference.deleteMany({ where: { concert: { in: staleIds }, band: bandId } });
       // Band-less AND unattended. This pass only looks at future concerts, so a
       // gig already been to is out of its scope anyway — but the rule belongs
@@ -272,7 +272,7 @@ router.post(
           where: { concert_id: { in: orphanIds } },
           select: { id: true },
         });
-        await detachAttendances(tx, doomed.map((a) => a.id), { moved });
+        await detachAttendances(tx, doomed.map((a) => a.id), { moved, removedShas });
         await tx.concertAttendance.deleteMany({ where: { concert_id: { in: orphanIds } } });
         await tx.concert.deleteMany({ where: { id: { in: orphanIds } } });
       }

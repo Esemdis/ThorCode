@@ -17,6 +17,7 @@ const path = require('node:path');
 const { mkdir, rename, access } = require('node:fs/promises');
 const { archiveRoot, resolveArchivePath, DETACHED_DIR } = require('./mediaPaths');
 const { removePublicCopies } = require('./mediaPublicCopy');
+const { removeDerivedCopies } = require('./mediaRemove');
 
 async function countMediaForAttendances(prisma, attendanceIds) {
   if (!attendanceIds.length) return 0;
@@ -87,7 +88,7 @@ async function freeDetachedPath(detachedDir, folderName) {
  * says they are is recoverable by running the rebuild script. Deleting it after
  * a half-finished move is not.
  */
-async function detachAttendances(prisma, attendanceIds, { fs = { mkdir, rename }, moved = [] } = {}) {
+async function detachAttendances(prisma, attendanceIds, { fs = { mkdir, rename }, moved = [], removedShas = [] } = {}) {
   if (!attendanceIds.length) return { detached: 0, folders: [] };
 
   const rows = await prisma.concertMedia.findMany({
@@ -142,6 +143,12 @@ async function detachAttendances(prisma, attendanceIds, { fs = { mkdir, rename }
   }
 
   await prisma.concertMedia.deleteMany({ where: { attendance_id: { in: attendanceIds } } });
+  // The thumbnail and display copy are keyed by checksum and are NOT removed
+  // here: whether another row still holds the checksum can only be asked after
+  // the transaction commits, when the rows deleted above are really gone, and
+  // a rollback has to leave the cache alone. The checksums go into an array
+  // the caller owns, as `moved` does, and withDetach clears the cache.
+  removedShas.push(...rows.map((r) => r.sha256));
   // The scrubbed copies share links served go with the rows, as on every
   // other path that removes a row (removeMediaFiles): nothing reaches them
   // after this, and an account deletion that detached the show first left
@@ -191,13 +198,17 @@ async function undoDetach(moved, { fs = { rename } } = {}) {
  *
  * All three callers had the same shape and the same hole in it, so the pairing
  * of detach and undo lives here rather than being re-remembered at each site.
- * `run` receives the transaction client and the array to pass detachAttendances
- * as `moved`.
+ * `run` receives the transaction client, the array to pass detachAttendances
+ * as `moved`, and the one to pass it as `removedShas`. Once the transaction
+ * has committed, the cached thumbnails and display copies of the detached rows
+ * are removed, except those another row still shares (THO-1122).
  */
 async function withDetach(prisma, run, options) {
   const moved = [];
+  const removedShas = [];
+  let result;
   try {
-    return await prisma.$transaction((tx) => run(tx, moved), options);
+    result = await prisma.$transaction((tx) => run(tx, moved, removedShas), options);
   } catch (err) {
     const failed = await undoDetach(moved);
     // Loud, because this is the case nothing else can see: the rows are back,
@@ -207,6 +218,11 @@ async function withDetach(prisma, run, options) {
     }
     throw err;
   }
+  // Only after the commit, on the base client rather than the transaction: the
+  // keep-if-shared check must see the rows as they now are, and a rollback
+  // brings the rows back and so must keep their cached copies. Never throws.
+  await removeDerivedCopies(prisma, removedShas);
+  return result;
 }
 
 module.exports = {

@@ -61,6 +61,20 @@ describe('following a show for its tickets', () => {
     expect(prisma.user.update).not.toHaveBeenCalled();
   });
 
+  it('starts the zone from an empty object when the stored settings are an array, not numbered keys (THO-1131)', async () => {
+    // typeof [] is "object", so the old guard spread a stored array into
+    // {0: ..., 1: ...} and wrote those keys back next to timeZone. The column
+    // is free-form JSON, so an array is storable even though nothing writes one.
+    prisma.concert.findUnique.mockResolvedValue({ id: 300, on_sale: false, sold_out: false, ticket_sale_start: null, metadata: null, bands: [] });
+    prisma.user.findUnique.mockResolvedValue({ settings: ['a', 'b'] });
+
+    await request(app).put('/notifications/follows/300').set(...me).send({ tz: 'Europe/Stockholm' });
+
+    expect(prisma.user.update).toHaveBeenCalledWith({
+      where: { id: 'user-1' }, data: { settings: { timeZone: 'Europe/Stockholm' } },
+    });
+  });
+
   it('answers 404 for a show that is not there, and 400 for an id that is not one', async () => {
     prisma.concert.findUnique.mockResolvedValue(null);
 

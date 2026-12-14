@@ -8,6 +8,7 @@ import { REGISTRATION_CLOSED_MESSAGE } from '../utils/accounts.js';
 const prisma = installFakePrisma({
   user: { findUnique: vi.fn(), findFirst: vi.fn(), findMany: vi.fn(), create: vi.fn(), update: vi.fn() },
   emailVerification: { findFirst: vi.fn(), delete: vi.fn(), deleteMany: vi.fn(), create: vi.fn() },
+  passwordReset: { deleteMany: vi.fn() },
   $transaction: vi.fn(async (ops) => Promise.all(ops)),
 });
 
@@ -27,6 +28,24 @@ describe('POST /users/login', () => {
 
     expect(res.status).toBe(401);
     expect(res.body).toEqual({ error: 'Invalid credentials' });
+    expect(compare).toHaveBeenCalledTimes(1);
+    compare.mockRestore();
+  });
+
+  // THO-1152: SYSTEM is the sync service's machine user and signs in only
+  // with a minted token. Refused after the compare, with the same answer, so
+  // neither the body nor the timing says the address is the machine account.
+  it('refuses the SYSTEM account with Invalid credentials, even with its right password, after the same bcrypt work', async () => {
+    prisma.user.findMany.mockResolvedValue([{
+      id: 'u-system', email: body.email, role: 'SYSTEM', password_hash: await bcrypt.hash(body.password, 4),
+    }]);
+    const compare = vi.spyOn(bcrypt, 'compare');
+
+    const res = await request(app).post('/users/login').send(body);
+
+    expect(res.status).toBe(401);
+    expect(res.body).toEqual({ error: 'Invalid credentials' });
+    expect(res.body.token).toBeUndefined();
     expect(compare).toHaveBeenCalledTimes(1);
     compare.mockRestore();
   });

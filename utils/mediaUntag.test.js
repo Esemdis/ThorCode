@@ -57,4 +57,18 @@ describe('retagBandInSidecars', () => {
     expect(failed).toEqual([{ dir: 'u/locked', error: 'EACCES' }]);
     expect(store.written['u/open'].files[0]).toMatchObject({ band_id: 2, band_name: 'Opeth' });
   });
+
+  it('reports a folder whose sidecar files is malformed and carries on with the rest (THO-1124)', async () => {
+    const store = tho999SidecarStore({
+      'u/bad': { files: { oops: true } },
+      'u/good': { files: [{ name: 'a.mp4', band_id: 1, band_name: 'Opeth (SE)', song: null }] },
+    });
+    const failed = await retagBandInSidecars(
+      ['u/bad/x.mp4', 'u/good/a.mp4'], 1, { id: 2, name: 'Opeth' }, { update: store.update },
+    );
+    expect(failed).toHaveLength(1);
+    expect(failed[0]).toMatchObject({ dir: 'u/bad' });
+    expect(failed[0].error).toContain('files is not an array');
+    expect(store.written['u/good'].files[0].band_id).toBe(2);
+  });
 });

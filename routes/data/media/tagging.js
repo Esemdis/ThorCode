@@ -24,7 +24,7 @@ const {
 const { uniqueFilename, resolveArchivePath } = require('../../../utils/mediaPaths');
 const { showDirForAttendance, lockFolderChoice } = require('../../../utils/mediaShowDir');
 const {
-  emptySidecar, upsertFile, removeFile, readSidecar, updateSidecar,
+  emptySidecar, upsertFile, removeFile, readSidecar, updateSidecar, assertSidecarFiles, MALFORMED_SIDECAR,
 } = require('../../../utils/mediaSidecar');
 const { festivalSibling, moveFileBytes, undoRenames } = require('../../../utils/mediaRehome');
 const { retargetClipRequests } = require('../../../utils/mediaClips');
@@ -273,7 +273,7 @@ router.patch(
               if (err.code === 'ENOENT') return [];
               throw err;
             });
-            const recorded = await readSidecar(absDir);
+            const recorded = assertSidecarFiles(await readSidecar(absDir));
             const taken = new Set([
               ...onDisk, ...existing.map((e) => e.filename), ...(recorded?.files ?? []).map((f) => f.name),
             ]);
@@ -291,7 +291,7 @@ router.patch(
           const sources = new Map();
           for (const r of moving) {
             const dir = path.posix.dirname(r.rel_path);
-            if (!sources.has(dir)) sources.set(dir, await readSidecar(resolveArchivePath(dir)));
+            if (!sources.has(dir)) sources.set(dir, assertSidecarFiles(await readSidecar(resolveArchivePath(dir))));
           }
 
           for (const plan of plans) {
@@ -316,7 +316,7 @@ router.patch(
           // one neither does, which nothing would.
           for (const plan of plans) {
             await updateSidecar(plan.absDir, (current) => {
-              let next = current ?? emptySidecar(sidecarSeed(plan.concert, req.user.id));
+              let next = assertSidecarFiles(current ?? emptySidecar(sidecarSeed(plan.concert, req.user.id)));
               for (const f of plan.files) {
                 const recorded = sources.get(path.posix.dirname(f.r.rel_path))?.files
                   .find((e) => e.name === f.r.filename);
@@ -332,6 +332,7 @@ router.patch(
             let removed = [];
             await updateSidecar(resolveArchivePath(dir), (current) => {
               if (!current) return null;
+              assertSidecarFiles(current);
               removed = current.files.filter((e) => names.includes(e.name));
               return names.reduce((sc, name) => removeFile(sc, name), current);
             });
@@ -380,8 +381,8 @@ router.patch(
       for (const [relDir, dirRows] of byDir) {
         const concert = dirRows[0].attendance_rel.concert_rel;
         await updateSidecar(resolveArchivePath(relDir), (current) => {
-          let sidecar = current
-            ?? emptySidecar(sidecarSeed(concert, dirRows[0].attendance_rel.wishlist_rel.user_id));
+          let sidecar = assertSidecarFiles(current
+            ?? emptySidecar(sidecarSeed(concert, dirRows[0].attendance_rel.wishlist_rel.user_id)));
           for (const r of dirRows) {
             const recorded = sidecar.files.find((f) => f.name === r.filename);
             sidecar = upsertFile(sidecar, changed(entryFor(r, recorded), concert));
@@ -395,6 +396,8 @@ router.patch(
       // The archive lost a file the index still has. Said as what it is, not
       // as "Something went wrong": a rebuild is what repairs it.
       if (err.code === 'MISSING_SOURCE') return conflict(res, err.message);
+      // A hand-edited sidecar the sweep cannot safely write into (THO-1124).
+      if (err.code === MALFORMED_SIDECAR) return conflict(res, err.message);
       return fail(res, err, { context: 'PATCH /media' });
     } finally {
       // Every path out, refusals included. A show left locked wedges its

@@ -3,6 +3,9 @@
   "version": "1.0.0",
   "description": "API behind concert-map and travel-bag",
   "main": "index.js",
+  "engines": {
+    "node": ">=24"
+  },
   "scripts": {
     "test": "vitest run",
     "test:watch": "vitest",

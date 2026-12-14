@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import {
   SIDECAR_NAME, SIDECAR_VERSION, emptySidecar, upsertFile, removeFile,
   readSidecar, writeSidecar, updateSidecar,
+  MAX_SIDECAR_BYTES, MALFORMED_SIDECAR, sidecarFilesProblem,
 } from './mediaSidecar.js';
 
 const concert = { date: '2026-06-12', venue: 'Sentrum Scene', city: 'Oslo', country: 'NO' };
@@ -170,5 +171,55 @@ describe('updateSidecar under concurrent writers', () => {
     const dir = await tmpShowDir();
     await updateSidecar(dir, () => null);
     expect(await readSidecar(dir)).toBeNull();
+  });
+});
+
+describe('a malformed sidecar (THO-1124)', () => {
+  const tho1124Sound = () => emptySidecar({ concertId: 1, userId: 'u', concert });
+
+  it('finds nothing wrong with a missing or sound sidecar', () => {
+    expect(sidecarFilesProblem(null)).toBeNull();
+    expect(sidecarFilesProblem(tho1124Sound())).toBeNull();
+  });
+
+  it('says files is not an array when a hand edit made it an object', () => {
+    expect(sidecarFilesProblem({ files: { a: 1 } })).toBe('files is not an array');
+  });
+
+  it('says files holds an entry that is not an object for a stray null', () => {
+    expect(sidecarFilesProblem({ files: [entry, null] })).toBe('files holds an entry that is not an object');
+  });
+
+  it('refuses to upsert into a sidecar whose files is not an array, with a coded error rather than a TypeError', () => {
+    // Before THO-1124 this was a TypeError from .filter, which the routes
+    // answered as a 500 with no hint of what to fix.
+    let caught;
+    try { upsertFile({ files: { a: 1 } }, entry); } catch (e) { caught = e; }
+    expect(caught).toBeInstanceOf(Error);
+    expect(caught.code).toBe(MALFORMED_SIDECAR);
+    expect(caught.status).toBe(409);
+    expect(caught.message).toContain('files is not an array');
+    expect(caught.message).not.toContain('/');
+  });
+
+  it('refuses to remove from a sidecar holding a null entry', () => {
+    expect(() => removeFile({ files: [entry, null] }, 'x.jpg')).toThrow(/not an object/);
+  });
+
+  it('refuses a sidecar larger than the cap without parsing it', async () => {
+    const dir = await tmpShowDir();
+    // Not JSON at all: a parse would throw a SyntaxError, so the size message
+    // proves the cap is checked first.
+    await writeFile(join(dir, SIDECAR_NAME), 'x'.repeat(MAX_SIDECAR_BYTES + 1));
+    await expect(readSidecar(dir)).rejects.toMatchObject({ code: MALFORMED_SIDECAR, status: 409 });
+    await expect(readSidecar(dir)).rejects.toThrow(/too large/);
+  });
+
+  it('still reads a sidecar just under the cap', async () => {
+    const dir = await tmpShowDir();
+    const base = JSON.stringify({ version: 1, files: [], pad: '' });
+    const pad = 'x'.repeat(MAX_SIDECAR_BYTES - base.length);
+    await writeFile(join(dir, SIDECAR_NAME), JSON.stringify({ version: 1, files: [], pad }));
+    expect((await readSidecar(dir)).files).toEqual([]);
   });
 });

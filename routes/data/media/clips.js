@@ -12,10 +12,12 @@ const auth = require('../../../auth/verifyJWT');
 const roleCheck = require('../../../middlewares/roleCheck');
 const prisma = require('../../../prisma/client');
 const {
-  fail, badRequest, success,
+  fail, badRequest, conflict, success,
 } = require('../../../utils/apiResponse');
 const { resolveArchivePath } = require('../../../utils/mediaPaths');
-const { emptySidecar, upsertFile, updateSidecar } = require('../../../utils/mediaSidecar');
+const {
+  emptySidecar, upsertFile, updateSidecar, assertSidecarFiles, MALFORMED_SIDECAR,
+} = require('../../../utils/mediaSidecar');
 const { namedClips } = require('../../../utils/namedClips');
 const { sidecarSeed, refuseRows, lockShows } = require('./shared');
 
@@ -68,7 +70,9 @@ router.put(
       const concert = media.attendance_rel.concert_rel;
       const bandName = concert.bands.find((b) => b.band_rel.id === media.band_id)?.band_rel.name ?? null;
       await updateSidecar(resolveArchivePath(path.posix.dirname(media.rel_path)), (current) => {
-        const sidecar = current ?? emptySidecar(sidecarSeed(concert, media.attendance_rel.wishlist_rel.user_id));
+        const sidecar = assertSidecarFiles(
+          current ?? emptySidecar(sidecarSeed(concert, media.attendance_rel.wishlist_rel.user_id)),
+        );
         // Built from the row when the sidecar never recorded the file, as the
         // tag sweep does.
         const recorded = sidecar.files.find((f) => f.name === media.filename) ?? {
@@ -85,6 +89,7 @@ router.put(
 
       return success(res, 200, { clips });
     } catch (err) {
+      if (err.code === MALFORMED_SIDECAR) return conflict(res, err.message);
       return fail(res, err, { context: 'PUT /media/:id/clips' });
     } finally {
       if (locked) locked.release();

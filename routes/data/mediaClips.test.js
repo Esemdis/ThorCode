@@ -91,6 +91,14 @@ describe('PUT /media/:id/clips', () => {
     expect((await readSidecarFile()).files[0]).toMatchObject({ caption: 'by hand', clips: [{ name: 'Intro' }] });
   });
 
+  it('answers 409, not 500, when the sidecar holds a null entry (THO-1124)', async () => {
+    await writeFile(join(dirFor(), 'concert-media.json'), JSON.stringify({ version: 1, files: [null] }));
+
+    const res = await putClips([{ name: 'Intro', start_ms: 0, end_ms: 5000 }]).expect(409);
+
+    expect(res.body.error).toMatch(/malformed \(files holds an entry that is not an object\)/);
+  });
+
   it('clears them with an empty list', async () => {
     await putClips([]).expect(200);
 

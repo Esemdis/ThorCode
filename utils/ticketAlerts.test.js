@@ -349,6 +349,42 @@ describe('runTicketAlerts', () => {
     expect(logged).toHaveBeenCalledWith(expect.stringContaining('me/300'), 'Record to update not found.');
   });
 
+  it('a told follow that fails to save is logged and counted, and the next follower is still told and saved', async () => {
+    // This used to reject the whole run after the first user's alert had gone
+    // out, so every user after them was skipped.
+    const savedFailingFollow = follow('on_sale', show({ sold_out: true }));
+    const laterNewsFollow = { ...follow('on_sale', show({ id: 301, sold_out: true })), user_id: 'you' };
+    prisma.concertFollow.findMany.mockResolvedValue([savedFailingFollow, laterNewsFollow]);
+    prisma.concertFollow.update
+      .mockRejectedValueOnce(new Error('Record to update not found.'))
+      .mockResolvedValue({});
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => {});
+
+    const result = await runTicketAlerts({ now: NOW });
+
+    // The user whose save failed was still told, so they count in alerted.
+    expect(result).toMatchObject({ alerted: 2, failed: 0, quietFailed: 0, writeFailed: 1 });
+    expect(received).toHaveLength(2);
+    expect(updates()).toEqual([{ told_state: 'sold_out' }, { told_state: 'sold_out' }]);
+    expect(logged).toHaveBeenCalledWith(expect.stringContaining('me/300'), 'Record to update not found.');
+  });
+
+  it('a failed save on one of a user\'s follows does not stop their later follows being marked told', async () => {
+    const firstOfTwoFailingFollow = follow('on_sale', show({ sold_out: true }));
+    const secondOfTwoFollow = follow('on_sale', show({ id: 301, sold_out: true }));
+    prisma.concertFollow.findMany.mockResolvedValue([firstOfTwoFailingFollow, secondOfTwoFollow]);
+    prisma.concertFollow.update
+      .mockRejectedValueOnce(new Error('Record to update not found.'))
+      .mockResolvedValue({});
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+
+    const result = await runTicketAlerts({ now: NOW });
+
+    expect(result).toMatchObject({ alerted: 1, writeFailed: 1 });
+    expect(prisma.concertFollow.update).toHaveBeenCalledTimes(2);
+    expect(prisma.concertFollow.update.mock.calls[1][0].where.user_id_concert_id).toEqual({ user_id: 'me', concert_id: 301 });
+  });
+
   it('tells a follower which acts have joined the bill, however the show lists them', async () => {
     // The acts with a Band row and the plain names in metadata, together: most
     // of what joins a festival's bill has no row at all.

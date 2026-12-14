@@ -47,7 +47,7 @@ process.on('unhandledRejection', onUnhandledRejection);
 process.on('uncaughtException', onUncaughtException);
 
 const server = app.listen(port, async () => {
-  console.log(`Example app listening on port ${port}`);
+  console.log(`ThorCode API listening on port ${port}`);
   startCronJobs();
   // Said once, at the only moment anyone is reading this log on purpose. Not
   // fatal: this process also serves the travel app, and an SMB share that is

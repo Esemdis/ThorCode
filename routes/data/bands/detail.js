@@ -306,7 +306,7 @@ router.delete(
       // withDetach, not $transaction: the folder renames inside are the one
       // part of this that Postgres cannot roll back, and a rollback that
       // leaves them in _detached is invisible to the rebuild.
-      const result = await withDetach(prisma, async (tx, moved) => {
+      const result = await withDetach(prisma, async (tx, moved, removedShas) => {
         const wishlistRefsDeleted = await tx.wishlistBandReference.deleteMany({
           where: { band_id: bandId },
         });
@@ -359,7 +359,7 @@ router.delete(
               where: { concert_id: { in: orphanConcertIds } },
               select: { id: true },
             });
-            await detachAttendances(tx, doomed.map((a) => a.id), { moved });
+            await detachAttendances(tx, doomed.map((a) => a.id), { moved, removedShas });
             await tx.concertAttendance.deleteMany({ where: { concert_id: { in: orphanConcertIds } } });
             await tx.concert.deleteMany({ where: { id: { in: orphanConcertIds } } });
           }

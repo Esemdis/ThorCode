@@ -160,8 +160,8 @@ function startCronJobs({ env = process.env, schedule = (...args) => cron.schedul
   schedule(TICKET_ALERT_CRON, async () => {
     try {
       const result = await runTicketAlerts();
-      if (result.alerted || result.failed || result.quietFailed) {
-        console.log(`[cron] Ticket alerts: told ${result.alerted} user(s), ${result.failed} failed, ${result.quietFailed} quiet move(s) not saved, ${result.follows} follow(s) read.`);
+      if (result.alerted || result.failed || result.quietFailed || result.writeFailed) {
+        console.log(`[cron] Ticket alerts: told ${result.alerted} user(s), ${result.failed} failed, ${result.quietFailed} quiet move(s) not saved, ${result.writeFailed} told follow(s) not saved, ${result.follows} follow(s) read.`);
       }
     } catch (err) {
       console.error("[cron] Ticket alerts failed:", err);

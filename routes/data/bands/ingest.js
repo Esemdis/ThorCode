@@ -10,7 +10,8 @@ const express = require('express');
 const router = express.Router();
 const { validationResult, body } = require('express-validator');
 const { checkDuplicateConcert, deduplicateByCoords, mergedFields, haversineKm, sourcesOf, CANDIDATE_FIELDS } = require('../../../utils/concertDedup');
-const { cleanLineupJson, canonicalBandName } = require('../../../utils/lineupNames');
+const { cleanLineupJson } = require('../../../utils/lineupNames');
+const { loadBandMatcher } = require('../../../utils/bandLookup');
 const auth = require('../../../auth/verifyJWT');
 const roleCheck = require('../../../middlewares/roleCheck');
 const prisma = require('../../../prisma/client');
@@ -127,16 +128,10 @@ router.post(
         // the first-seen one below must always be the same one.
         // The same snapshot resolves each show's band_id and ticketmaster_id,
         // which were one findUnique or findFirst per band per show (THO-968).
-        const allBands = await tx.band.findMany({
-          select: { id: true, name: true, ticketmaster_id: true },
-          orderBy: { id: 'asc' },
-        });
-        const bandsByCanonical = new Map();
+        const matcher = await loadBandMatcher(tx, { ticketmaster_id: true });
         const bandsById = new Map();
         const bandsByTicketmaster = new Map();
-        for (const band of allBands) {
-          const key = canonicalBandName(band.name);
-          if (key && !bandsByCanonical.has(key)) bandsByCanonical.set(key, band.id);
+        for (const band of matcher.bands) {
           bandsById.set(band.id, band);
           if (band.ticketmaster_id) bandsByTicketmaster.set(band.ticketmaster_id, band);
         }
@@ -145,7 +140,7 @@ router.post(
             const names = JSON.parse(json);
             if (!Array.isArray(names)) return [];
             return [...new Set(
-              names.map((n) => bandsByCanonical.get(canonicalBandName(n))).filter((id) => id !== undefined),
+              names.map((n) => matcher.match(n)?.id).filter((id) => id !== undefined),
             )];
           } catch {
             return [];
