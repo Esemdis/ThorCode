@@ -503,14 +503,14 @@ describe('runTicketAlerts', () => {
   it('sends the follower their own wishlist, for the email to mark the bill with', async () => {
     const bill = show({ metadata: JSON.stringify(['Ghost']) });
     prisma.concertFollow.findMany.mockResolvedValue([follow('unknown', bill, {}, ['Hollywood Undead'])]);
-    prisma.wishlist.findMany.mockResolvedValue([{ user_id: 'me', bands: [{ band_rel: { name: 'Ghost' } }] }]);
+    prisma.wishlist.findMany.mockResolvedValue([{ user_id: 'me', bands: [{ tier: 'LIKE', band_rel: { name: 'Ghost' } }] }]);
 
     await runTicketAlerts({ now: NOW });
 
     expect(prisma.wishlist.findMany.mock.calls[0][0].where).toEqual({ user_id: { in: ['me'] } });
     expect(mail.sendTicketAlertEmail).toHaveBeenCalledWith({
       to: 'me@example.test',
-      items: [expect.objectContaining({ yourBandNames: ['Ghost'] })],
+      items: [expect.objectContaining({ yourBands: [{ name: 'Ghost', tier: 'LIKE' }] })],
     });
   });
 
@@ -544,7 +544,7 @@ describe('buildTicketAlertHtml', () => {
       alert: 'New on the bill: Opeth',
       headline: 'New on the bill: Copenhell 2027',
       acts: { joined: ['Opeth'], bill: ['Hollywood Undead', 'Opeth', 'Ghost'] },
-      yourBandNames: ['Opeth'],
+      yourBands: [{ name: 'Opeth', tier: 'FOLLOW' }],
     })]);
 
     expect(html).toContain('New on the bill &middot; 1');

@@ -204,14 +204,14 @@ describe('runNotificationDigest', () => {
         linked({ ...festival, metadata: JSON.stringify(['Ghost', 'Uncle Acid & the Deadbeats']) }, GOJIRA),
       ]);
       prisma.notificationSubscription.findMany.mockResolvedValue([subscriber(1, { band_id: null, tour_query: 'copenhell' })]);
-      prisma.wishlist.findMany.mockResolvedValue([{ user_id: 'user-1', bands: [{ band_id: OPETH.id }] }]);
+      prisma.wishlist.findMany.mockResolvedValue([{ user_id: 'user-1', bands: [{ band_id: OPETH.id, tier: 'LOVE' }] }]);
 
       await runNotificationDigest();
 
       expect(send.mock.calls[0][0].items[0]).toMatchObject({
         bandNames: ['Opeth', 'Gojira', 'Ghost', 'Uncle Acid & the Deadbeats'],
         newBandNames: ['Gojira'],
-        yourBandNames: ['Opeth'],
+        yourBands: [{ name: 'Opeth', tier: 'LOVE' }],
       });
     });
 
@@ -279,7 +279,7 @@ describe('buildDigestHtml', () => {
   it('marks the acts you follow, wherever they sit on the bill', () => {
     const html = mail.buildDigestHtml([festival({
       // Stored as the scraper wrote it; followed under the band row's name.
-      bandNames: ['Opeth (SWE)', 'Gojira', 'Ghost'], newBandNames: ['Gojira'], yourBandNames: ['Opeth'],
+      bandNames: ['Opeth (SWE)', 'Gojira', 'Ghost'], newBandNames: ['Gojira'], yourBands: [{ name: 'Opeth', tier: 'FOLLOW' }],
     })]);
 
     expect(html).toContain('★ Opeth (SWE)');
