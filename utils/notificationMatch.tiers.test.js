@@ -21,7 +21,9 @@ describe('followedTiersByUser', () => {
     expect(tiers.get('u1').get(1)).toBe('LIKE');
   });
 
-  it('reads the band id off band_rel too, the shape /wishlists/notify selects', () => {
+  // followedBandsByUser accepts both row shapes, so this does too. Only the
+  // digest calls it today; the Discord path (/wishlists/notify) does not.
+  it('reads the band id off band_rel too, as followedBandsByUser does', () => {
     const tiers = followedTiersByUser([{ user_id: 'u1', bands: [{ band_rel: { id: 7 }, tier: 'LOVE' }] }]);
 
     expect(tiers.get('u1').get(7)).toBe('LOVE');
