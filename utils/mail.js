@@ -49,7 +49,7 @@ function buildDigestHtml(items) {
       country: c.country,
       newActs: news,
       keptActs: kept,
-      yourActs: c.yourBandNames,
+      yourActs: c.yourBands,
     });
   });
 
@@ -117,7 +117,7 @@ function buildTicketAlertHtml(items) {
       note: news.length > 0 ? null : c.alert,
       newActs: news,
       keptActs: news.length > 0 ? kept : [],
-      yourActs: c.yourBandNames,
+      yourActs: c.yourBands,
       tickets: c.tickets,
     });
   });

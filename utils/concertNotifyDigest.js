@@ -5,7 +5,7 @@ const mail = require("./mail");
 // Shared with POST /wishlists/notify, which posts the same matches to Discord
 // the moment the scraper reports them. See notificationMatch.js for why the
 // rule cannot live in either caller.
-const { matchesByUser, followedBandsByUser } = require("./notificationMatch");
+const { matchesByUser, followedBandsByUser, followedTiersByUser } = require("./notificationMatch");
 // The whole bill, Band rows and scraped names alike: on a festival most of what
 // is already announced has no row at all, and the email is where you read what
 // the acts that just joined are joining.
@@ -104,9 +104,12 @@ async function runNotificationDigest() {
   const watcherIds = [...new Set(subscriptions.map((s) => s.user_id))];
   const wishlists = await prisma.wishlist.findMany({
     where: { user_id: { in: watcherIds } },
-    select: { user_id: true, bands: { select: { band_id: true } } },
+    select: { user_id: true, bands: { select: { band_id: true, tier: true } } },
   });
   const followed = followedBandsByUser(wishlists);
+  // Each watcher's tier per band, so the email can list the bands they love
+  // ahead of the ones they only follow (THO-1070).
+  const tiers = followedTiersByUser(wishlists);
 
   // Grouping is matchesByUser's job rather than a second loop here. This used
   // to be an inline copy of it, which is exactly the drift notificationMatch.js
@@ -126,10 +129,13 @@ async function runNotificationDigest() {
       bandNames: billForConcert({ bands: c.bill.map((ref) => ref.band_rel), metadata: c.metadata }).map((act) => act.name),
       // On a show the email has been about before, which acts are the news.
       newBandNames: c.added ? c.bands.map((b) => b.band_rel.name) : null,
-      // Which of them this watcher follows — marked in the email, because on a
-      // forty-act bill that is the thing being looked for. Only the acts with a
-      // Band row can be on a wishlist, which is exactly what `bill` holds.
-      yourBandNames: mine ? c.bill.filter((b) => mine.has(b.band_rel.id)).map((b) => b.band_rel.name) : [],
+      // Which of them this watcher follows, and how much — marked and listed
+      // first in the email, because on a forty-act bill that is the thing being
+      // looked for. Only the acts with a Band row can be on a wishlist, which is
+      // exactly what `bill` holds.
+      yourBands: mine
+        ? c.bill.filter((b) => mine.has(b.band_rel.id)).map((b) => ({ name: b.band_rel.name, tier: tiers.get(userId)?.get(b.band_rel.id) }))
+        : [],
       venue: c.venue,
       city: c.city,
       country: c.country,
