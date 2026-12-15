@@ -2,8 +2,8 @@
  * Deleting an account and everything it owns (THO-810).
  *
  * Most of what points at a user has no `onDelete: Cascade`: the wishlist and
- * everything under it, OAuth grants, and all of Travel Bag (trips, templates,
- * gear, loadouts, reviews, the travel wishlist). Postgres refuses to delete
+ * everything under it, OAuth grants, and all of Travel Bag (trips, gear,
+ * loadouts, reviews, the travel wishlist). Postgres refuses to delete
  * the user while any of it exists. Rather than add cascades in a migration,
  * the rows go in an explicit order inside one transaction. A cascade would
  * also have reached ConcertMedia, whose Restrict is the guarantee that no
@@ -47,8 +47,6 @@ const ACCOUNT_DELETION_ORDER = [
   { model: 'trip', where: (userId) => ({ user_id: userId }) },
   // Cascades to the loadout's entries.
   { model: 'loadout', where: (userId) => ({ user_id: userId }) },
-  // Cascades to the template's items.
-  { model: 'template', where: (userId) => ({ user_id: userId }) },
   // After loadouts and trips; what still points at a gear item cascades or is
   // set to null.
   { model: 'gearItem', where: (userId) => ({ user_id: userId }) },
