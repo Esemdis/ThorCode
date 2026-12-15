@@ -1022,6 +1022,22 @@ describe('POST /attendances/:id/lineup', () => {
     expect(res.body.data).toMatchObject({ band: { id: 44 }, created: false });
   });
 
+  it('picks the oldest row when two bands share a name, the same one /bulk picks', async () => {
+    // With no orderBy the database may answer in any order; this fake does.
+    const lineupDuplicateRows = [{ id: 77, name: 'SVALBARD' }, { id: 44, name: 'Svalbard' }];
+    prisma.band.findMany = vi.fn(async ({ orderBy } = {}) => (orderBy?.id === 'asc'
+      ? [...lineupDuplicateRows].sort((a, b) => a.id - b.id)
+      : lineupDuplicateRows));
+
+    const res = await request(app())
+      .post('/data/concerts/attendances/1/lineup')
+      .set(...authHeader(admin))
+      .send({ name: 'Svalbard' })
+      .expect(201);
+
+    expect(res.body.data).toMatchObject({ band: { id: 44 }, created: false });
+  });
+
   it('refuses a name the scraper never said played that night', async () => {
     // Without this, one account could put any band on any concert's bill —
     // and the bill is shared with everyone else who attended, feeds their

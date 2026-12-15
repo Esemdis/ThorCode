@@ -17,6 +17,7 @@ const {
 } = require('../../../utils/apiResponse');
 const { billForConcert } = require('../../../utils/concertBill');
 const { canonicalBandName } = require('../../../utils/lineupNames');
+const { loadBandMatcher } = require('../../../utils/bandLookup');
 const { ownAttendance } = require('./shared');
 
 const router = express.Router();
@@ -74,8 +75,8 @@ router.post(
       // enrich-lineup uses. Band.name is unique, so a second "Svalbard" is not
       // untidy but unwritable — and "Svalbard (UK)" off the scraper would be
       // exactly that attempt.
-      const all = await prisma.band.findMany({ select: { id: true, name: true } });
-      let band = all.find((b) => canonicalBandName(b.name) === key);
+      const matcher = await loadBandMatcher(prisma);
+      let band = matcher.match(req.body.name);
       let created = false;
       if (!band) {
         // entry.name, not req.body.name: the bill has already had the
