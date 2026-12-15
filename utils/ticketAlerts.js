@@ -336,11 +336,14 @@ async function runTicketAlerts({ now = new Date() } = {}) {
   const wishlists = byUser.size > 0
     ? await prisma.wishlist.findMany({
         where: { user_id: { in: [...byUser.keys()] } },
-        select: { user_id: true, bands: { select: { band_rel: { select: { name: true } } } } },
+        select: { user_id: true, bands: { select: { tier: true, band_rel: { select: { name: true } } } } },
       })
     : [];
-  const followedNames = new Map(
-    wishlists.map((w) => [w.user_id, (w.bands ?? []).map((b) => b.band_rel?.name).filter(Boolean)]),
+  // With the tier, so the email lists the bands they love first (THO-1070).
+  const followedBands = new Map(
+    wishlists.map((w) => [w.user_id, (w.bands ?? [])
+      .filter((b) => b.band_rel?.name)
+      .map((b) => ({ name: b.band_rel.name, tier: b.tier }))]),
   );
 
   let alerted = 0;
@@ -371,7 +374,7 @@ async function runTicketAlerts({ now = new Date() } = {}) {
             // Set apart in the email: what joined the bill, and the bill it
             // joined. Absent on an alert that is about tickets.
             acts,
-            yourBandNames: followedNames.get(userId) ?? [],
+            yourBands: followedBands.get(userId) ?? [],
             venue: concert.venue,
             city: concert.city,
             country: concert.country,

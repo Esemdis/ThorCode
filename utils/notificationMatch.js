@@ -136,4 +136,30 @@ function followedBandsByUser(wishlists) {
   return byUser;
 }
 
-module.exports = { subscriptionMatches, matchesByUser, followedBandsByUser };
+// Strongest first, as prisma/schema.prisma's BandTier lists them.
+const FOLLOWED_TIER_ORDER = ["LOVE", "LIKE", "FOLLOW"];
+
+/**
+ * Each user's wishlist tier per band id, read from the same rows as
+ * followedBandsByUser. Kept apart from it because the matcher only needs to
+ * know whether a band is followed; the email also needs how much (THO-1070).
+ * A band on two of one user's wishlists keeps its stronger tier.
+ *
+ * @returns {Map<string, Map<number, string>>}
+ */
+function followedTiersByUser(wishlists) {
+  const byUser = new Map();
+  for (const wishlist of wishlists) {
+    if (!byUser.has(wishlist.user_id)) byUser.set(wishlist.user_id, new Map());
+    const tiers = byUser.get(wishlist.user_id);
+    for (const b of wishlist.bands ?? []) {
+      const id = b.band_id ?? b.band_rel?.id;
+      if (id == null || !b.tier) continue;
+      const held = tiers.get(id);
+      if (!held || FOLLOWED_TIER_ORDER.indexOf(b.tier) < FOLLOWED_TIER_ORDER.indexOf(held)) tiers.set(id, b.tier);
+    }
+  }
+  return byUser;
+}
+
+module.exports = { subscriptionMatches, matchesByUser, followedBandsByUser, followedTiersByUser };

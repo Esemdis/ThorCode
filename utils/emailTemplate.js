@@ -46,10 +46,18 @@ const C = {
   noteText: "#c2410c",
 };
 
-// Acts you follow are marked rather than listed apart: a bill reads in the
-// order the sources give it, and pulling your own out of that order loses which
-// day or stage they sit on.
+// Acts you follow are starred, and they come first in each list. The bill's
+// own order was kept on purpose once, because it can hint at the day or stage,
+// but on a forty-act festival it buried a band you follow in "and 14 more",
+// and finding your bands is what the email is read for (THO-1070). Your acts
+// lead, the ones you love before the ones you like before the ones you only
+// follow; the rest of the bill keeps the order the sources gave it.
 const STAR = "★";
+
+// Lower comes first. An act given as a bare name, with no tier, ranks as
+// FOLLOW, the wishlist's own default (prisma/schema.prisma, BandTier).
+const TIER_RANK = { LOVE: 0, LIKE: 1, FOLLOW: 2 };
+const tierRank = (tier) => TIER_RANK[tier] ?? TIER_RANK.FOLLOW;
 
 // A bill can run to forty acts and an email is not the place to print all of
 // them twice over. The news is named in full up to a generous cap; the bill
@@ -73,15 +81,42 @@ function fmtDate(date) {
 }
 
 /**
- * The acts on this bill that the reader follows, as a Set of canonical names.
+ * The acts the reader follows, as a Map from canonical name to tier rank.
  *
  * Canonical because the bill carries whatever each source wrote — "Architects
  * (UK)" against a band row saying "Architects" — and that disambiguator is the
  * single most common reason a wishlisted act would go unmarked. See
- * utils/lineupNames.js.
+ * utils/lineupNames.js. Two wishlist rows can share a canonical name; the
+ * stronger tier wins, so loving one spelling is not undone by following another.
+ *
+ * @param {Array<string|{name: string, tier?: string}>} acts
  */
-function followedKeys(names) {
-  return new Set((names ?? []).map(canonicalBandName).filter(Boolean));
+function followedKeys(acts) {
+  const keys = new Map();
+  for (const act of acts ?? []) {
+    const key = canonicalBandName(typeof act === "string" ? act : act?.name);
+    if (!key) continue;
+    const rank = tierRank(typeof act === "string" ? null : act.tier);
+    if (!keys.has(key) || rank < keys.get(key)) keys.set(key, rank);
+  }
+  return keys;
+}
+
+/**
+ * The names with the reader's own acts first, strongest tier first, and
+ * everything else after them. Stable: within a tier, and among the acts the
+ * reader does not follow, the bill's order is kept.
+ *
+ * Done before the list is cut short, so an act you follow is never the one
+ * counted away in "and N more".
+ */
+function yoursFirst(names, keys) {
+  if (keys.size === 0) return names;
+  const rank = (name) => keys.get(canonicalBandName(name)) ?? Infinity;
+  return names
+    .map((name, index) => ({ name, index, rank: rank(name) }))
+    .sort((a, b) => a.rank - b.rank || a.index - b.index)
+    .map(({ name }) => name);
 }
 
 const isYours = (name, keys) => keys.size > 0 && keys.has(canonicalBandName(name));
@@ -145,12 +180,15 @@ function actBlock({ label, names, keys, news, max }) {
  *   "Sold out", "On sale at 11:00".
  * @param {string[]} [show.newActs] - The acts that are news.
  * @param {string[]} [show.keptActs] - The rest of the bill.
- * @param {string[]} [show.yourActs] - The reader's own bands, marked wherever they appear.
+ * @param {Array<string|{name: string, tier?: string}>} [show.yourActs] - The reader's
+ *   own bands, with their wishlist tier: starred, and listed first by tier.
  * @param {{url: string, label: string}|null} [show.tickets]
  * @returns {string}
  */
-function showCard({ title, url, date, venue, city, country, note, newActs = [], keptActs = [], yourActs = [], tickets = null }) {
+function showCard({ title, url, date, venue, city, country, note, newActs: billNews = [], keptActs: billKept = [], yourActs = [], tickets = null }) {
   const keys = followedKeys(yourActs);
+  const newActs = yoursFirst(billNews, keys);
+  const keptActs = yoursFirst(billKept, keys);
   const heading = escapeHtml(title || "Concert");
   const href = url ? safeHref(url) : null;
   const headline = href
@@ -298,4 +336,4 @@ function nameSummary(names, max = 3) {
   return rest > 0 ? `${shown.join(", ")} +${rest} more` : shown.join(", ");
 }
 
-module.exports = { emailShell, showCard, actionCard, nameSummary, fmtDate };
+module.exports = { emailShell, showCard, actionCard, nameSummary, fmtDate, yoursFirst, followedKeys };
