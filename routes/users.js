@@ -154,7 +154,10 @@ router.post(
         existingUser?.password_hash || DUMMY_HASH,
       );
 
-      if (!existingUser?.password_hash || !passwordCompare) {
+      // SYSTEM is the machine account (python-crohn): it signs in only with a
+      // token minted by scripts/generate-service-token.js, never a password.
+      // Checked after the compare, so it costs the same and answers the same.
+      if (!existingUser?.password_hash || !passwordCompare || existingUser.role === 'SYSTEM') {
         return res.status(401).json({ error: 'Invalid credentials' });
       }
 
@@ -566,6 +569,8 @@ router.post('/email/verify-code', auth, emailVerificationRateLimiter, upload.non
           select: { id: true, email: true, role: true },
         }),
         prisma.emailVerification.delete({ where: { id: verification.id } }),
+        // A reset link mailed to the old address would hand the account back to whoever reads it.
+        prisma.passwordReset.deleteMany({ where: { user_id: userId } }),
       ]);
     } catch (error) {
       if (error.code === UNIQUE_VIOLATION) return response.conflict(res, 'Email already in use');
@@ -667,7 +672,9 @@ const resetLimit = rateLimiter({
  */
 async function issuePasswordReset(email) {
   const user = await findUserByEmail(email);
-  if (!user) return;
+  // The SYSTEM machine account signs in only with a minted token
+  // (utils/accounts.js); a reset link would give it a password.
+  if (!user || user.role === 'SYSTEM') return;
 
   const token = newResetToken();
   const link = resetLink(process.env.CONCERT_MAP_URL, token);
@@ -765,6 +772,9 @@ router.post('/password/reset', resetLimit, upload.none(), passwordValidation, as
           // Any new value ends the account's login tokens (THO-898).
           data: { password_hash: passwordHash, password_changed_at: new Date() },
         }),
+        // An email change asked for before the reset, perhaps by whoever the
+        // reset locks out, must not complete after it. deleteMany: usually none.
+        prisma.emailVerification.deleteMany({ where: { user_id: reset.user_id } }),
       ]);
     } catch (error) {
       if (error.code === RECORD_NOT_FOUND) return response.badRequest(res, RESET_USED);

@@ -58,7 +58,11 @@ function gearContents(value) {
   return out;
 }
 
-function normaliseGearInput(body = {}, { partial = false } = {}) {
+function normaliseGearInput(body, { partial = false } = {}) {
+  // Express 5 leaves req.body undefined when nothing was sent.
+  if (!body || typeof body !== 'object' || Array.isArray(body)) {
+    return { error: "Send the item's fields as a JSON object" };
+  }
   const data = {};
   const given = (field) => body[field] !== undefined;
 

@@ -145,6 +145,26 @@ describe('confirming the change with the code (THO-835)', () => {
     expect(logged).toHaveBeenCalled();
   });
 
+  // THO-1152: a reset link mailed to the old address would otherwise still
+  // work after the address moved, and hand the account back to that inbox.
+  it("a confirmed email change cancels the account's pending reset link", async () => {
+    const user = emailChangeTestUser();
+    prisma.emailVerification.findFirst.mockResolvedValue(pendingChange(user));
+    prisma.user.findUnique.mockResolvedValue({ id: user.id, email: 'old@example.test' });
+    // Each write returns its own name, so the one transaction call shows which writes went in it.
+    prisma.user.update.mockReturnValue('user.update');
+    prisma.emailVerification.delete.mockReturnValue('emailVerification.delete');
+    prisma.passwordReset.deleteMany.mockReturnValue('passwordReset.deleteMany');
+    prisma.$transaction.mockResolvedValueOnce([{ id: user.id, email: 'new@example.test', role: 'USER' }, {}, { count: 1 }]);
+
+    const res = await verifyCode(user, '123456');
+
+    expect(res.status).toBe(200);
+    expect(prisma.passwordReset.deleteMany).toHaveBeenCalledWith({ where: { user_id: user.id } });
+    expect(prisma.$transaction).toHaveBeenCalledTimes(1);
+    expect(prisma.$transaction).toHaveBeenCalledWith(['user.update', 'emailVerification.delete', 'passwordReset.deleteMany']);
+  });
+
   it('tells nobody when the code is wrong', async () => {
     const user = emailChangeTestUser();
 
