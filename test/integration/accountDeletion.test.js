@@ -58,7 +58,6 @@ describe.skipIf(!url)('deleting an account', () => {
     await prisma.tripReview.deleteMany({ where: { user_id: users } });
     await prisma.trip.deleteMany({ where: { user_id: users } });
     await prisma.loadout.deleteMany({ where: { user_id: users } });
-    await prisma.template.deleteMany({ where: { user_id: users } });
     await prisma.gearItem.deleteMany({ where: { user_id: users } });
     await prisma.travelWishlistItem.deleteMany({ where: { user_id: users } });
     await prisma.user.deleteMany({ where: { email: { startsWith: RUN } } });
@@ -139,11 +138,9 @@ describe.skipIf(!url)('deleting an account', () => {
     await prisma.tripReview.create({ data: { user_id: id, trip_id: trip.id, comment: 'Wet' } });
     const loadout = await prisma.loadout.create({ data: { user_id: id, name: 'Hiking' } });
     await prisma.loadoutEntry.create({ data: { loadout_id: loadout.id, gear_item_id: gear.id } });
-    const template = await prisma.template.create({ data: { user_id: id, name: 'Weekend' } });
-    await prisma.templateItem.create({ data: { template_id: template.id, name: 'Socks' } });
     await prisma.travelWishlistItem.create({ data: { user_id: id, name: 'Stove' } });
 
-    return { user, attendance, media, trip, loadout, template };
+    return { user, attendance, media, trip, loadout };
   }
 
   const rowsLeftFor = async (id) => ({
@@ -160,7 +157,6 @@ describe.skipIf(!url)('deleting an account', () => {
     trips: await prisma.trip.count({ where: { user_id: id } }),
     gear: await prisma.gearItem.count({ where: { user_id: id } }),
     loadouts: await prisma.loadout.count({ where: { user_id: id } }),
-    templates: await prisma.template.count({ where: { user_id: id } }),
     itemReviews: await prisma.itemReview.count({ where: { user_id: id } }),
     tripReviews: await prisma.tripReview.count({ where: { user_id: id } }),
     travelWishlist: await prisma.travelWishlistItem.count({ where: { user_id: id } }),
@@ -182,7 +178,6 @@ describe.skipIf(!url)('deleting an account', () => {
     // The rows that hang off the deleted ones by id, gone with them.
     expect(await prisma.tripItem.count({ where: { trip_id: gone.trip.id } })).toBe(0);
     expect(await prisma.loadoutEntry.count({ where: { loadout_id: gone.loadout.id } })).toBe(0);
-    expect(await prisma.templateItem.count({ where: { template_id: gone.template.id } })).toBe(0);
     expect(await prisma.mediaShareLink.count({ where: { media_id: gone.media.id } })).toBe(0);
     expect(await prisma.attendanceMissedBand.count({ where: { attendance_id: gone.attendance.id } })).toBe(0);
     // No file of theirs left in the archive, the detached show included.
