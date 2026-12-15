@@ -134,12 +134,6 @@ router.patch("/:id", param("id").isInt(), async (req, res) => {
   const errors = validationResult(req);
   if (!errors.isEmpty()) return res.status(400).json({ error: "Invalid id" });
 
-  // Express 5 leaves req.body undefined when nothing was sent, and reading
-  // replaced_by_id off it below answered a client's mistake with a 500.
-  if (!req.body || typeof req.body !== 'object' || Array.isArray(req.body)) {
-    return res.status(400).json({ error: "Send the item's fields as a JSON object" });
-  }
-
   const { data, error } = normaliseGearInput(req.body, { partial: true });
   if (error) return res.status(400).json({ error });
   const { replaced_by_id } = req.body;
