@@ -8,6 +8,7 @@ const prisma = require("../../prisma/client");
 const { fail } = require("../../utils/apiResponse");
 const { normaliseLoadoutInput } = require("../../utils/travel/loadoutInput");
 const { serialise } = require("../../utils/serialQueue");
+const { TRIP_ITEM_BAG_SELECT, bagsOfTripItems } = require("../../utils/travel/tripBags");
 
 router.use(auth);
 router.use(roleCheck(["USER", "ADMIN"]));
@@ -241,12 +242,13 @@ router.post("/:id/apply/:tripId", [param("id").isInt(), param("tripId").isInt()]
         // rows as they are, and a medicine container's fill list (THO-1062),
         // brand and weight are read off gear_item_rel.
         //
-        // And with its bag's name and photo, selected as GET /travel/trips/:id
-        // does: a bag that is not itself on the trip still gets its header
-        // and photo without a reload (THO-1064).
+        // And with its bag's name, selected as GET /travel/trips/:id does: a
+        // bag that is not itself on the trip still gets its header without a
+        // reload (THO-1064). The bag's photo goes once, in `bags` below, not on
+        // every item (THO-1086).
         created: await prisma.$transaction(toAdd.map((item) => prisma.tripItem.create({
           data: item,
-          include: { gear_item_rel: true, bag_rel: { select: { id: true, name: true, brand: true, photo: true } } },
+          include: { gear_item_rel: true, bag_rel: TRIP_ITEM_BAG_SELECT },
         }))),
         skipped: loadout.entries.length - toAdd.length,
       };
@@ -254,8 +256,8 @@ router.post("/:id/apply/:tripId", [param("id").isInt(), param("tripId").isInt()]
 
     // `added` and `items` are what the client reads — the count it reports and
     // the rows it appends to the list it holds — so `items` stays the rows this
-    // call created and nothing else. `skipped` is new.
-    res.json({ data: { added: created.length, skipped, items: created } });
+    // call created and nothing else. `skipped` and `bags` are new.
+    res.json({ data: { added: created.length, skipped, items: created, bags: await bagsOfTripItems(prisma, req.user.id, created) } });
   } catch (err) {
     fail(res, err, { context: `POST apply loadout ${loadoutId} to trip ${tripId}` });
   }

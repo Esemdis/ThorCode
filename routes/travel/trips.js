@@ -10,6 +10,7 @@ const prisma = require("../../prisma/client");
 const { fail, error: sendError, paginate, sendList } = require("../../utils/apiResponse");
 const { sumCounts } = require("../../utils/bulkCounts");
 const { normaliseTripInput } = require("../../utils/travel/tripInput");
+const { TRIP_ITEM_BAG_SELECT, bagsOfTripItems } = require("../../utils/travel/tripBags");
 
 router.use(auth);
 
@@ -172,7 +173,9 @@ router.get("/:id", param("id").isInt(), async (req, res) => {
         items: {
           include: {
             gear_item_rel: true,
-            bag_rel: { select: { id: true, name: true, brand: true, photo: true } },
+            // No photo here: it would go out once per item in the bag. The bag's
+            // photo comes once, in `bags` below (THO-1086).
+            bag_rel: TRIP_ITEM_BAG_SELECT,
           },
           orderBy: [{ sort_order: "asc" }, { created_at: "asc" }],
         },
@@ -182,7 +185,8 @@ router.get("/:id", param("id").isInt(), async (req, res) => {
       },
     });
     if (!trip) return res.status(404).json({ error: "Trip not found" });
-    res.json({ data: trip });
+    // Additive: `bags` is new, and `bag_rel` lost only its photo (THO-1086).
+    res.json({ data: { ...trip, bags: await bagsOfTripItems(prisma, req.user.id, trip.items) } });
   } catch (err) {
     fail(res, err, { context: `GET trip ${req.params.id}` });
   }
