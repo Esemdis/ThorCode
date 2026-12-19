@@ -495,7 +495,7 @@ describe('POST /bulk', () => {
       expect(prisma.$queryRaw.mock.calls[0].slice(1)).toEqual(['Cirkus', 'Cirkus', 7, 59.3247, 18.0991]);
     });
 
-    it('still hands a show back as newly sold out, and keeps no activity feed (THO-1143)', async () => {
+    it('still hands a show back as newly sold out, and writes no activity entry (THO-1143)', async () => {
       prisma.concert.findUnique.mockResolvedValue(stored());
       prisma.concertBandReference.findMany.mockResolvedValueOnce([{ band: 1 }]);
 

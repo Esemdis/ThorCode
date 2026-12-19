@@ -363,7 +363,7 @@ router.post(
     try {
       const errors = validationResult(req);
       if (!errors.isEmpty()) return res.status(400).json({ error: errors.array()[0].msg });
-      const wishlist = await ownWishlist(req, res, { include: { bands: true } });
+      const wishlist = await ownWishlist(req, res);
       if (!wishlist) return;
 
       const now = new Date();
@@ -371,11 +371,10 @@ router.post(
       if (Number.isNaN(asOf.getTime())) return res.status(400).json({ error: "as_of must be a date and time" });
       const until = asOf > now ? now : asOf;
 
-      // A compare-and-swap on the cursor as it was read, so what gets logged is
-      // exactly the stretch this request moved it over. A plain "if earlier"
-      // update let a phone acknowledging at T1 and a laptop at T2 both start
-      // from the same cursor and log the concerts up to T1 twice. Lost to
-      // another device, it reads the cursor again and tries from there.
+      // A compare-and-swap on the cursor as it was read, so a phone
+      // acknowledging at T1 and a laptop at T2 cannot both start from the same
+      // cursor and write over each other. Lost to another device, it reads the
+      // cursor again and tries from there.
       let since = wishlist.last_active_at;
       for (let attempt = 0; attempt < 3; attempt += 1) {
         if (since && until <= since) return res.json({ moved: false });

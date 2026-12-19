@@ -194,7 +194,8 @@ router.post(
       const news = await readNews(requestIds);
       const ledger = await deliveryLedger(requestIds);
 
-      // All wishlists — needed for activity logs regardless of webhook
+      // All wishlists, with or without a webhook: the no-webhook count and the
+      // subscription pass need them too
       const allWishlists = await prisma.wishlist.findMany({
         include: {
           bands: {
