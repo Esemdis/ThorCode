@@ -19,6 +19,7 @@ const prisma = installFakePrisma({
   loadout: { findFirst: vi.fn() },
   trip: { findFirst: vi.fn() },
   tripItem: { findMany: vi.fn(), create: vi.fn() },
+  gearItem: { findMany: vi.fn() },
   $transaction: vi.fn(),
 });
 
@@ -34,6 +35,7 @@ beforeEach(() => {
   nextId = 100;
   prisma.loadout.findFirst = vi.fn(async () => ({ id: 1, user_id: 'user-1', entries: ENTRIES }));
   prisma.trip.findFirst = vi.fn(async () => ({ id: 7 }));
+  prisma.gearItem.findMany = vi.fn(async () => []);
   prisma.tripItem.findMany = vi.fn(async ({ where }) => packed
     .filter((item) => item.trip_id === where.trip_id && where.gear_item_id.in.includes(item.gear_item_id))
     .map((item) => ({ gear_item_id: item.gear_item_id })));
@@ -110,16 +112,35 @@ describe('POST /travel/loadouts/:id/apply/:tripId', () => {
     }
   });
 
-  // A bag that is not itself on the trip still needs its header and photo
-  // in the list the app appends to; GET /travel/trips/:id selects the same four.
-  it("returns each new item with its bag's name and photo, as the trip itself does (THO-1064)", async () => {
+  // A bag that is not itself on the trip still needs its header in the list the
+  // app appends to; GET /travel/trips/:id selects the same three. The photo is
+  // not on each item: it comes once per bag, in `bags` (THO-1086).
+  it("returns each new item with its bag's name, without the photo, as the trip itself does (THO-1064, THO-1086)", async () => {
     await apply().expect(200);
 
-    const THO1064_BAG_SELECT = { select: { id: true, name: true, brand: true, photo: true } };
+    const THO1086_BAG_SELECT = { select: { id: true, name: true, brand: true } };
     expect(prisma.tripItem.create.mock.calls.length).toBeGreaterThan(0);
     for (const [args] of prisma.tripItem.create.mock.calls) {
-      expect(args.include.bag_rel).toEqual(THO1064_BAG_SELECT);
+      expect(args.include.bag_rel).toEqual(THO1086_BAG_SELECT);
     }
+  });
+
+  it("sends the photo of each bag the new items sit in once, in a bags map (THO-1086)", async () => {
+    const tho1086Photo = 'data:image/png;base64,' + 'A'.repeat(1000);
+    prisma.loadout.findFirst = vi.fn(async () => ({ id: 1, user_id: 'user-1', entries: [
+      { gear_item_id: 11, worn: false, bag_id: 5, gear_item_rel: { name: 'Rain shell', category: 'Clothing' } },
+      { gear_item_id: 22, worn: false, bag_id: 5, gear_item_rel: { name: 'Boots', category: 'Footwear' } },
+      { gear_item_id: 33, worn: false, bag_id: null, gear_item_rel: { name: 'Passport', category: 'Documents' } },
+    ] }));
+    prisma.gearItem.findMany = vi.fn(async () => [{ id: 5, name: 'Backpack', brand: null, photo: tho1086Photo }]);
+
+    const res = await apply().expect(200);
+
+    expect(res.body.data.bags).toEqual({ 5: { id: 5, name: 'Backpack', brand: null, photo: tho1086Photo } });
+    expect(prisma.gearItem.findMany).toHaveBeenCalledTimes(1);
+    expect(prisma.gearItem.findMany.mock.calls[0][0].where).toEqual({ id: { in: [5] }, user_id: 'user-1' });
+    expect(res.body.data.items).toHaveLength(3);
+    expect(JSON.stringify(res.body.data.items)).not.toContain(tho1086Photo);
   });
 
   it('carries the entry\'s own worn flag and bag through', async () => {

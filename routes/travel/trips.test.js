@@ -97,14 +97,62 @@ describe('POST /travel/trips/:id/duplicate', () => {
   });
 });
 
-describe('GET /travel/trips/:id bag photo (THO-656)', () => {
-  it("asks for each item's bag photo, so a bag card shows it even when the bag is not on the trip", async () => {
+describe('GET /travel/trips/:id bag photo (THO-656, THO-1086)', () => {
+  // A bag photo is up to 300 kB of base64. Selected through bag_rel it went out
+  // once per item in the bag, 40 copies for a bag of 40 items.
+  const tho1086Photo = 'data:image/png;base64,' + 'A'.repeat(1000);
+  const tho1086Items = [
+    { id: 1, bag_id: 200, bag_rel: { id: 200, name: 'Toiletry bag', brand: null } },
+    { id: 2, bag_id: 200, bag_rel: { id: 200, name: 'Toiletry bag', brand: null } },
+    { id: 3, bag_id: 300, bag_rel: { id: 300, name: 'Backpack', brand: 'Osprey' } },
+    { id: 4, bag_id: null, bag_rel: null },
+  ];
+
+  it("does not select the bag photo on each item", async () => {
     prisma.trip.findFirst.mockResolvedValue({ id: 5, items: [] });
 
     const res = await request(app).get('/5').set(...authHeader({ id: 'user-1' }));
 
     expect(res.status).toBe(200);
     const { include } = prisma.trip.findFirst.mock.calls[0][0];
-    expect(include.items.include.bag_rel).toEqual({ select: { id: true, name: true, brand: true, photo: true } });
+    expect(include.items.include.bag_rel).toEqual({ select: { id: true, name: true, brand: true } });
+  });
+
+  it("sends each bag's photo once, in a bags map keyed by the bag's id, so a bag card still shows it when the bag is not on the trip", async () => {
+    prisma.trip.findFirst.mockResolvedValue({ id: 5, items: tho1086Items });
+    prisma.gearItem = { findMany: vi.fn(async () => [
+      { id: 200, name: 'Toiletry bag', brand: null, photo: tho1086Photo },
+      { id: 300, name: 'Backpack', brand: 'Osprey', photo: null },
+    ]) };
+
+    const res = await request(app).get('/5').set(...authHeader({ id: 'user-1' }));
+
+    expect(res.status).toBe(200);
+    expect(res.body.data.bags).toEqual({
+      200: { id: 200, name: 'Toiletry bag', brand: null, photo: tho1086Photo },
+      300: { id: 300, name: 'Backpack', brand: 'Osprey', photo: null },
+    });
+    expect(JSON.stringify(res.body.data.items)).not.toContain(tho1086Photo);
+    expect(res.body.data.items.map((i) => i.id)).toEqual([1, 2, 3, 4]);
+  });
+
+  it("asks for each bag once, and only the caller's", async () => {
+    prisma.trip.findFirst.mockResolvedValue({ id: 5, items: tho1086Items });
+    prisma.gearItem = { findMany: vi.fn(async () => []) };
+
+    await request(app).get('/5').set(...authHeader({ id: 'user-1' }));
+
+    expect(prisma.gearItem.findMany).toHaveBeenCalledTimes(1);
+    expect(prisma.gearItem.findMany.mock.calls[0][0].where).toEqual({ id: { in: [200, 300] }, user_id: 'user-1' });
+  });
+
+  it('asks for no bags, and sends an empty map, when no item is in a bag', async () => {
+    prisma.trip.findFirst.mockResolvedValue({ id: 5, items: [{ id: 4, bag_id: null, bag_rel: null }] });
+    prisma.gearItem = { findMany: vi.fn(async () => []) };
+
+    const res = await request(app).get('/5').set(...authHeader({ id: 'user-1' }));
+
+    expect(prisma.gearItem.findMany).not.toHaveBeenCalled();
+    expect(res.body.data.bags).toEqual({});
   });
 });

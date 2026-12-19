@@ -12,7 +12,10 @@ const { normaliseTripItemInput, isId, VALID_STATUSES } = require("../../utils/tr
 
 // travel-bag replaces or appends the row it gets back from POST and PATCH, and
 // groups it by bag_rel; without it the item sat under no bag until a reload
-// (THO-1126). The same four fields GET /travel/trips/:id selects (THO-1064).
+// (THO-1126). One row per call, so its photo goes out once and the photo stays
+// here, on purpose: GET /travel/trips/:id and loadout apply send three fields
+// per item and the bag photo once, in `bags` (THO-1086), which is not worth
+// doing for a single row.
 const TRIP_ITEM_BAG_SELECT = { select: { id: true, name: true, brand: true, photo: true } };
 
 router.use(auth);
