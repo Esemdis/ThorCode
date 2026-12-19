@@ -69,7 +69,9 @@ describe.skipIf(!url)('PATCH /data/concerts/concerts/:id', () => {
     expect(res.status).toBe(200);
     expect([...res.body.moved_ids].sort()).toEqual([b.id, c.id].sort());
     expect(res.body.concert).toMatchObject({ id: a.id, latitude: '59.9139', longitude: '10.7522' });
-    const stored = await prisma.concert.findMany({ where: { id: { in: [a.id, b.id, c.id, other.id] } }, orderBy: { id: 'asc' } });
+    const rows = await prisma.concert.findMany({ where: { id: { in: [a.id, b.id, c.id, other.id] } } });
+    // The four were created at once, so their ids are in no particular order.
+    const stored = [a, b, c, other].map((show) => rows.find((r) => r.id === show.id));
     expect(stored.map((s) => [s.latitude, s.longitude])).toEqual([
       ['59.9139', '10.7522'], ['59.9139', '10.7522'], ['59.9139', '10.7522'], ['3', '4'],
     ]);
