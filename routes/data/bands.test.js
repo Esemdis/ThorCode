@@ -1828,5 +1828,8 @@ describe('PATCH /bands/setlists/bulk with a null setlist (THO-1096)', () => {
     expect(res.body).toEqual({ ok: true, updated: 3 });
     const data = prisma.band.updateMany.mock.calls.map(([arg]) => [arg.where.id, arg.data.setlist]);
     expect(data).toEqual([[1, PrismaTho1096.DbNull], [2, songs], [3, undefined]]);
+    // toEqual cannot tell DbNull from JsonNull (both have no own properties),
+    // and JsonNull is the very value this fix stops writing.
+    expect(data[0][1]).toBe(PrismaTho1096.DbNull);
   });
 });
