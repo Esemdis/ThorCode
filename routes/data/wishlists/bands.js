@@ -401,11 +401,8 @@ router.delete(
         });
       }
 
-      // The activity log restricts too, and nothing else ever deletes it, so
-      // any wishlist that had seen a new concert could not be deleted at all.
       // One transaction, so a failure leaves the wishlist as it was.
       await prisma.$transaction([
-        prisma.activityLog.deleteMany({ where: { wishlist_id: wishlistId } }),
         prisma.wishlistBandReference.deleteMany({ where: { wishlist_id: wishlistId } }),
         prisma.wishlist.delete({ where: { id: wishlistId } }),
       ]);

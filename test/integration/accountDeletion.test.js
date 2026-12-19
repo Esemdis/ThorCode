@@ -49,7 +49,6 @@ describe.skipIf(!url)('deleting an account', () => {
     await prisma.concertMedia.deleteMany({ where: { attendance_rel: wishlists } });
     await prisma.concertAttendance.deleteMany({ where: wishlists });
     await prisma.wishlistBandReference.deleteMany({ where: wishlists });
-    await prisma.activityLog.deleteMany({ where: wishlists });
     await prisma.wishlist.deleteMany({ where: { user_id: users } });
     // The account registered again at the end has a new id, and a wishlist.
     await prisma.wishlist.deleteMany({ where: { user_rel: { email: { startsWith: RUN } } } });
@@ -93,7 +92,6 @@ describe.skipIf(!url)('deleting an account', () => {
     });
 
     await prisma.wishlistBandReference.create({ data: { band_id: band.id, wishlist_id: wishlistId } });
-    await prisma.activityLog.create({ data: { wishlist_id: wishlistId, type: 'BAND_ADDED', data: '{}' } });
     const attendance = await prisma.concertAttendance.create({ data: { wishlist_id: wishlistId, concert_id: concert.id } });
     await prisma.attendanceMissedBand.create({ data: { attendance_id: attendance.id, band_id: band.id } });
     await prisma.concertDelivery.create({ data: { concert_id: concert.id, wishlist_id: wishlistId, band_id: band.id } });

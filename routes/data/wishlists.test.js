@@ -20,7 +20,6 @@ const prisma = installFakePrisma({
   concertAttendance: model(),
   concertMedia: model(),
   attendanceMissedBand: model(),
-  activityLog: model(),
   city: model(),
   notificationSubscription: model(),
   concertDelivery: model(),
@@ -51,7 +50,6 @@ const EXPECTED_ROUTES = [
   // THO-802: acknowledging what a peeking GET /new showed.
   'POST /wishlists/:id/new/seen [5]',
   'GET /wishlists/:id/recent-concerts [4]',
-  'GET /wishlists/:id/activity [4]',
   'GET /wishlists/:id [4]',
   'PATCH /weather/bulk [3]',
   'PATCH /wishlists/:id/bands/:bandId [6]',
@@ -135,7 +133,6 @@ describe('a wishlist that is someone else\'s', () => {
     ['get', '/wishlists/7', user],
     ['get', '/wishlists/7/new', user],
     ['get', '/wishlists/7/recent-concerts', user],
-    ['get', '/wishlists/7/activity', user],
     ['get', '/wishlists/7/attendance', user],
     ['get', '/wishlists/7/attendance/setlists?concert_ids=1', user],
     ['post', '/wishlists/7/attendance', user, { concert_id: 1 }],
@@ -179,7 +176,7 @@ describe('a wishlist that is someone else\'s', () => {
     expect(res.status).toBe(403);
     expect(res.body).toEqual({ error: 'That wishlist is not yours.' });
     expect(prisma.wishlist.findUnique).toHaveBeenCalledWith(expect.objectContaining({ where: { id: 7 } }));
-    for (const table of ['wishlistBandReference', 'concertAttendance', 'concert', 'band', 'activityLog']) {
+    for (const table of ['wishlistBandReference', 'concertAttendance', 'concert', 'band']) {
       for (const fn of ['findMany', 'findFirst', 'create', 'update', 'upsert', 'delete', 'deleteMany']) {
         expect(prisma[table][fn]).not.toHaveBeenCalled();
       }
@@ -511,9 +508,6 @@ describe('POST /wishlists/notify subscription delivery', () => {
     // Whichever shows the request names, each one the row above.
     prisma.concert.findMany.mockImplementation(async ({ where }) => where.id.in.map((id) => ({ ...CONCERT, id })));
     prisma.notificationSubscription.findMany.mockResolvedValue([]);
-    prisma.activityLog.findMany.mockResolvedValue([]);
-    prisma.activityLog.create.mockResolvedValue({});
-    prisma.activityLog.deleteMany.mockResolvedValue({ count: 0 });
   });
 
   it('stays silent on my webhook for a band only someone else wishlists', async () => {
@@ -587,10 +581,10 @@ describe('POST /wishlists/notify subscription delivery', () => {
     });
   });
 
-  it('records each post that went through, before the activity feed can fail', async () => {
+  it('records each post that went through, before stamping the shows announced can fail', async () => {
     // The 500 below leaves the show pending for the next sync, and what was
     // already posted is on record, so that try does not post it again.
-    prisma.activityLog.create.mockRejectedValue(new Error('connection reset'));
+    prisma.concert.updateMany.mockRejectedValueOnce(new Error('connection reset'));
 
     const res = await post(payload(9, 'Someone Elses Band'));
 
@@ -669,19 +663,20 @@ describe('POST /wishlists/notify subscription delivery', () => {
       expect(cleared()).not.toContain(225);
     });
 
-    it('adds no second activity entry for a show the feeds were already told about', async () => {
+    it('does not stamp a show announced a second time', async () => {
       prisma.concert.findMany.mockResolvedValue([{ ...CONCERT, announced_at: new Date('2026-10-01') }]);
       prisma.concertDelivery.findMany.mockResolvedValue([{ concert_id: 100, band_id: 9, wishlist_id: 8 }]);
 
       await post(payload(9, 'Someone Elses Band'));
 
-      expect(prisma.activityLog.create).not.toHaveBeenCalled();
+      expect(prisma.concert.updateMany).not.toHaveBeenCalledWith(expect.objectContaining({
+        data: { announced_at: expect.any(Date) },
+      }));
     });
 
     it('marks the shows announced once the feeds have them', async () => {
       await post(payload(9, 'Someone Elses Band'));
 
-      expect(prisma.activityLog.create).toHaveBeenCalled();
       expect(prisma.concert.updateMany).toHaveBeenCalledWith({
         where: { id: { in: [100] }, announced_at: null },
         data: { announced_at: expect.any(Date) },
@@ -758,14 +753,6 @@ describe('POST /wishlists/notify subscription delivery', () => {
       expect(prisma.concertBandReference.updateMany).toHaveBeenCalledWith({
         where: { id: { in: [509] } }, data: { notify_pending: false },
       });
-    });
-
-    it('adds no new-concert entry to the feeds for a show that only gained an act', async () => {
-      // Rows from before announced_at have none, and the batch the act rides
-      // in can be another band's.
-      await post(payload(9, 'Someone Elses Band', 300));
-
-      expect(prisma.activityLog.create).not.toHaveBeenCalled();
     });
 
     it('posts nothing about a show whose acts have all been announced', async () => {
@@ -2199,7 +2186,7 @@ describe('POST /wishlists/:id/bands', () => {
 describe('wishlist ids that are not numbers', () => {
   it('answer 400 rather than reaching Prisma as NaN', async () => {
     for (const path of [
-      '/wishlists/abc', '/wishlists/abc/new', '/wishlists/abc/activity', '/wishlists/abc/recent-concerts',
+      '/wishlists/abc', '/wishlists/abc/new', '/wishlists/abc/recent-concerts',
       '/wishlists/abc/attendance', '/wishlists/abc/calendar-token',
     ]) {
       const res = await request(app).get(path).set(...authHeader({ id: 'user-1' }));
@@ -2380,49 +2367,6 @@ describe('GET /wishlists/:id reads only what it sends (THO-965)', () => {
   });
 });
 
-describe('GET /wishlists/:id/activity', () => {
-  it('survives one entry that is not JSON', async () => {
-    prisma.wishlist.findUnique.mockResolvedValue({ id: 7, user_id: 'user-1' });
-    prisma.activityLog.findMany.mockResolvedValue([
-      { id: 1, type: 'NEW_CONCERTS', data: '{"total":2}' },
-      { id: 2, type: 'NEW_CONCERTS', data: 'not json' },
-    ]);
-
-    const res = await request(app).get('/wishlists/7/activity').set(...authHeader({ id: 'user-1' }));
-
-    expect(res.status).toBe(200);
-    expect(res.body.activity.map((a) => a.data)).toEqual([{ total: 2 }, null]);
-  });
-});
-
-describe('logActivity', () => {
-  const { logActivity, ACTIVITY_KEPT } = createRequire(import.meta.url)('./wishlists/shared.js');
-
-  it('writes the entry as JSON and lets everything past the kept few fall off', async () => {
-    prisma.activityLog.create.mockResolvedValue({});
-    prisma.activityLog.findMany.mockResolvedValue([{ id: 3 }, { id: 1 }]);
-
-    await logActivity(7, 'BAND_ADDED', { band_name: 'Opeth' });
-
-    expect(prisma.activityLog.create).toHaveBeenCalledWith({
-      data: { wishlist_id: 7, type: 'BAND_ADDED', data: '{"band_name":"Opeth"}' },
-    });
-    expect(prisma.activityLog.findMany).toHaveBeenCalledWith(expect.objectContaining({
-      where: { wishlist_id: 7 }, skip: ACTIVITY_KEPT,
-    }));
-    expect(prisma.activityLog.deleteMany).toHaveBeenCalledWith({ where: { id: { in: [3, 1] } } });
-  });
-
-  it('deletes nothing while the feed is short', async () => {
-    prisma.activityLog.create.mockResolvedValue({});
-    prisma.activityLog.findMany.mockResolvedValue([]);
-
-    await logActivity(7, 'NEW_CONCERTS', { total: 1 });
-
-    expect(prisma.activityLog.deleteMany).not.toHaveBeenCalled();
-  });
-});
-
 describe('GET /wishlists/:id/new', () => {
   it('moves the cursor only after everything it covers has been read', async () => {
     // Written first, a failure below it moved the cursor past concerts nobody
@@ -2465,7 +2409,6 @@ describe('GET /wishlists/:id/new', () => {
     };
     prisma.wishlist.findUnique.mockResolvedValue({ id: 7, user_id: 'user-1', last_active_at: null, bands: [{ band_id: 128 }] });
     prisma.concertBandReference.findMany.mockResolvedValue([{ band_rel: { name: 'Badflower' }, concert_rel: show }]);
-    prisma.activityLog.findMany.mockResolvedValue([]);
     prisma.wishlist.updateMany.mockResolvedValue({ count: 1 });
 
     const res = await request(app).get('/wishlists/7/new').set(...authHeader({ id: 'user-1' }));
@@ -2484,7 +2427,7 @@ describe('peeking at /new and acknowledging it (THO-802)', () => {
     bands: [{ band_rel: { id: 1, name: 'Ghost' } }],
   };
 
-  it('leaves the cursor and the activity feed alone on a peek, and says when it looked', async () => {
+  it('leaves the cursor alone on a peek, and says when it looked', async () => {
     // Moving the cursor on load lost every update the user saw on the badge
     // but closed the tab without opening.
     prisma.wishlist.findUnique.mockResolvedValue({ id: 7, user_id: 'user-1', last_active_at: null, bands: [{ band_id: 1 }] });
@@ -2497,7 +2440,6 @@ describe('peeking at /new and acknowledging it (THO-802)', () => {
     expect(Date.parse(res.body.as_of)).not.toBeNaN();
     expect(prisma.wishlist.update).not.toHaveBeenCalled();
     expect(prisma.wishlist.updateMany).not.toHaveBeenCalled();
-    expect(prisma.activityLog.create).not.toHaveBeenCalled();
   });
 
   it('still moves the cursor without peek, for a client from before the split', async () => {
@@ -2530,16 +2472,13 @@ describe('peeking at /new and acknowledging it (THO-802)', () => {
     expect(created_at).toEqual({ gt: new Date(0), lte: new Date(res.body.as_of) });
   });
 
-  it('moves the cursor to the peek it acknowledges, not to now, and logs what was seen', async () => {
+  it('moves the cursor to the peek it acknowledges, not to now', async () => {
     // A concert that arrived between the peek and the look was never shown;
     // moving to now would swallow it.
     const since = new Date('2026-11-01T00:00:00Z');
     const asOf = '2026-11-09T12:00:00.000Z';
     prisma.wishlist.findUnique.mockResolvedValue({ id: 7, user_id: 'user-1', last_active_at: since, bands: [{ band_id: 1 }] });
     prisma.wishlist.updateMany.mockResolvedValue({ count: 1 });
-    prisma.concertBandReference.findMany.mockResolvedValue([{ band_rel: { name: 'Ghost' }, concert_rel: peekShowTho802 }]);
-    prisma.activityLog.create.mockResolvedValue({});
-    prisma.activityLog.findMany.mockResolvedValue([]);
 
     const res = await request(app).post('/wishlists/7/new/seen').send({ as_of: asOf }).set(...authHeader({ id: 'user-1' }));
 
@@ -2549,10 +2488,8 @@ describe('peeking at /new and acknowledging it (THO-802)', () => {
       where: { id: 7, last_active_at: since },
       data: { last_active_at: new Date(asOf) },
     });
-    const { created_at } = prisma.concertBandReference.findMany.mock.calls[0][0].where.concert_rel;
-    expect(created_at).toEqual({ gt: since, lte: new Date(asOf) });
-    expect(prisma.activityLog.create).toHaveBeenCalledTimes(1);
-    expect(JSON.parse(prisma.activityLog.create.mock.calls[0][0].data.data)).toMatchObject({ total: 1 });
+    // Nothing is read or written for a feed any more (THO-1143).
+    expect(prisma.concertBandReference.findMany).not.toHaveBeenCalled();
   });
 
   it('never moves the cursor backwards, so a stale tab cannot bring back cleared news', async () => {
@@ -2568,11 +2505,9 @@ describe('peeking at /new and acknowledging it (THO-802)', () => {
     expect(prisma.wishlist.updateMany).not.toHaveBeenCalled();
   });
 
-  it('logs only the stretch it moved over when another device moved the cursor first', async () => {
-    // Phone acknowledges up to T1 while the laptop acknowledges up to T2.
-    // With a plain "if earlier" update both started from the same cursor and
-    // the concerts up to T1 went into the feed twice. The laptop's swap now
-    // misses, it reads T1, and logs only (T1, T2].
+  it('moves on from the cursor another device left when it lost the swap', async () => {
+    // Phone acknowledges up to T1 while the laptop acknowledges up to T2. The
+    // laptop's swap misses, it reads T1, and tries again from there.
     const t1 = new Date('2026-11-09T10:00:00Z');
     const t2 = '2026-11-09T12:00:00.000Z';
     prisma.wishlist.findUnique
@@ -2585,8 +2520,6 @@ describe('peeking at /new and acknowledging it (THO-802)', () => {
 
     expect(res.body).toEqual({ moved: true });
     expect(prisma.wishlist.updateMany.mock.calls[1][0].where).toEqual({ id: 7, last_active_at: t1 });
-    const { created_at } = prisma.concertBandReference.findMany.mock.calls[0][0].where.concert_rel;
-    expect(created_at).toEqual({ gt: t1, lte: new Date(t2) });
   });
 
   it('stops when the other device already moved the cursor past this one', async () => {
@@ -2600,7 +2533,6 @@ describe('peeking at /new and acknowledging it (THO-802)', () => {
 
     expect(res.body).toEqual({ moved: false });
     expect(prisma.wishlist.updateMany).toHaveBeenCalledTimes(1);
-    expect(prisma.activityLog.create).not.toHaveBeenCalled();
   });
 
   it('never moves the cursor past now, whatever the client sends', async () => {
@@ -2895,21 +2827,18 @@ describe('GET /wishlists/:id/festivals', () => {
 describe('DELETE /wishlists/:id', () => {
   beforeEach(() => {
     prisma.wishlist.findUnique.mockResolvedValue({ id: 7, user_id: 'user-1' });
-    prisma.activityLog.deleteMany.mockResolvedValue({ count: 3 });
     prisma.wishlistBandReference.deleteMany.mockResolvedValue({ count: 2 });
     prisma.wishlist.delete.mockResolvedValue({ id: 7 });
   });
 
-  it('takes the activity log with it, in one transaction', async () => {
-    // ActivityLog restricts the delete, so any wishlist that had ever seen a
-    // new concert could not be deleted at all.
+  it('deletes its band references and itself in one transaction', async () => {
     prisma.concertAttendance.count = vi.fn(async () => 0);
 
     const res = await request(app).delete('/wishlists/7').set(...authHeader({ id: 'user-1', role: 'ADMIN' }));
 
     expect(res.status).toBe(200);
     expect(prisma.$transaction).toHaveBeenCalledTimes(1);
-    expect(prisma.activityLog.deleteMany).toHaveBeenCalledWith({ where: { wishlist_id: 7 } });
+    expect(prisma.wishlistBandReference.deleteMany).toHaveBeenCalledWith({ where: { wishlist_id: 7 } });
   });
 
   it('refuses in words while shows attended still hang off it', async () => {
