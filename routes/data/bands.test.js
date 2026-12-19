@@ -15,6 +15,7 @@ const prisma = installFakePrisma({
     create: vi.fn(), update: vi.fn(), updateMany: vi.fn(),
   },
   city: { upsert: vi.fn(), update: vi.fn(), findMany: vi.fn(async () => []) },
+  venue: { update: vi.fn() },
   wishlist: { findUnique: vi.fn(), findFirst: vi.fn() },
   oAuth: { findMany: vi.fn(async () => []) },
   wishlistBandReference: { findMany: vi.fn(), create: vi.fn(), findUnique: vi.fn(), deleteMany: vi.fn() },
@@ -1003,6 +1004,7 @@ const EXPECTED_ROUTES = [
   'GET /bands/setlist-pending [3]',
   'PATCH /bands/setlists/bulk [3]',
   'DELETE /concerts/:concertId [3]',
+  'PATCH /concerts/:concertId [3]',
   'POST /:concertId/enrich-lineup [3]',
   // auth + setlistFmLimit + handler: both spend the server's setlist.fm key.
   'GET /bands/:bandId/setlist-history [3]',
@@ -1239,6 +1241,139 @@ describe('DELETE /concerts/:concertId', () => {
     const mediaCallOrder = prisma.concertMedia.findMany.mock.invocationCallOrder[0];
     const deleteCallOrder = prisma.concertAttendance.deleteMany.mock.invocationCallOrder[0];
     expect(mediaCallOrder).toBeLessThan(deleteCallOrder);
+  });
+});
+
+describe('PATCH /concerts/:concertId (THO-998)', () => {
+  const adminTho998 = () => authHeader({ role: 'ADMIN' });
+  const storedTho998 = {
+    id: 55, city_id: 4, venue_id: 9, venue: 'Tavastia', city: 'Helsinki',
+    concert_date: new Date('2031-04-01T19:00:00Z'), latitude: '60.1', longitude: '24.9',
+  };
+  const patchTho998 = (body, headers = adminTho998()) => request(app).patch('/concerts/55').set(...headers).send(body);
+
+  beforeEach(() => {
+    prisma.concert.findUnique.mockResolvedValue(storedTho998);
+    prisma.concert.findMany.mockResolvedValue([]);
+    prisma.concert.update.mockImplementation(async ({ data }) => ({ ...storedTho998, ...data }));
+    prisma.concert.updateMany.mockResolvedValue({ count: 0 });
+    prisma.venue.update.mockResolvedValue({});
+  });
+
+  it('is for admins only', async () => {
+    await request(app).patch('/concerts/55').send({ venue: 'X' }).expect(401);
+    await patchTho998({ venue: 'X' }, authHeader({ role: 'USER' })).expect(403);
+    await patchTho998({ venue: 'X' }, authHeader({ role: 'SYSTEM' })).expect(403);
+    expect(prisma.concert.update).not.toHaveBeenCalled();
+  });
+
+  it('answers 400 for a bad id or body and 404 for no such show, writing nothing', async () => {
+    await request(app).patch('/concerts/abc').set(...adminTho998()).send({ venue: 'X' }).expect(400);
+    await patchTho998({}).expect(400);
+    await patchTho998({ latitude: 95, longitude: 0 }).expect(400);
+    prisma.concert.findUnique.mockResolvedValue(null);
+    await patchTho998({ venue: 'X' }).expect(404);
+    expect(prisma.concert.update).not.toHaveBeenCalled();
+    expect(prisma.$transaction).not.toHaveBeenCalled();
+  });
+
+  it('moves the show, its Venue row and every other show at that venue, and says which', async () => {
+    prisma.concert.findMany.mockResolvedValue([{ id: 70 }, { id: 71 }]);
+
+    const res = await patchTho998({ latitude: 60.1693, longitude: '24.9312' });
+
+    expect(res.status).toBe(200);
+    expect(prisma.concert.findMany).toHaveBeenCalledWith({
+      where: { venue_id: 9, id: { not: 55 } }, select: { id: true },
+    });
+    expect(prisma.venue.update).toHaveBeenCalledWith({ where: { id: 9 }, data: { latitude: 60.1693, longitude: 24.9312 } });
+    expect(prisma.concert.updateMany).toHaveBeenCalledWith({
+      where: { id: { in: [70, 71] } }, data: { latitude: '60.1693', longitude: '24.9312' },
+    });
+    expect(prisma.concert.update).toHaveBeenCalledWith(expect.objectContaining({
+      where: { id: 55 }, data: { latitude: '60.1693', longitude: '24.9312' },
+    }));
+    expect(res.body.moved_ids).toEqual([70, 71]);
+    expect(res.body.concert).toMatchObject({ id: 55, latitude: '60.1693', longitude: '24.9312' });
+  });
+
+  it('moves only the show when it has no Venue row, and says none moved', async () => {
+    prisma.concert.findUnique.mockResolvedValue({ ...storedTho998, venue_id: null });
+
+    const res = await patchTho998({ latitude: 1, longitude: 2 });
+
+    expect(res.status).toBe(200);
+    expect(prisma.venue.update).not.toHaveBeenCalled();
+    expect(prisma.concert.findMany).not.toHaveBeenCalled();
+    expect(prisma.concert.updateMany).not.toHaveBeenCalled();
+    expect(res.body.moved_ids).toEqual([]);
+  });
+
+  it('does not touch other shows when nobody else is at the venue', async () => {
+    await patchTho998({ latitude: 1, longitude: 2 }).expect(200);
+    expect(prisma.venue.update).toHaveBeenCalledTimes(1);
+    expect(prisma.concert.updateMany).not.toHaveBeenCalled();
+  });
+
+  it('points a renamed venue at the Venue its name names, and leaves the old row alone', async () => {
+    prisma.$queryRaw.mockResolvedValueOnce([{ id: 33 }]);
+
+    const res = await patchTho998({ venue: ' Nalen ' });
+
+    expect(res.status).toBe(200);
+    expect(prisma.$queryRaw).toHaveBeenCalledTimes(1);
+    // venueId's INSERT ... ON CONFLICT, filed under this show's city.
+    const [strings, ...values] = prisma.$queryRaw.mock.calls[0];
+    expect(strings.join('?')).toContain('INSERT INTO "Venue"');
+    expect(values).toContain(4);
+    expect(values).toContain('Nalen');
+    expect(prisma.concert.update).toHaveBeenCalledWith(expect.objectContaining({
+      where: { id: 55 }, data: { venue: 'Nalen', venue_id: 33 },
+    }));
+    // Nothing else is renamed or moved: the show keeps its pin.
+    expect(prisma.venue.update).not.toHaveBeenCalled();
+    expect(prisma.concert.updateMany).not.toHaveBeenCalled();
+  });
+
+  it('puts a new position on the venue it was moved to, not the one it left', async () => {
+    prisma.$queryRaw.mockResolvedValueOnce([{ id: 33 }]);
+    prisma.concert.findMany.mockResolvedValue([{ id: 80 }]);
+
+    const res = await patchTho998({ venue: 'Nalen', latitude: 59.33, longitude: 18.06 });
+
+    expect(prisma.concert.findMany).toHaveBeenCalledWith({ where: { venue_id: 33, id: { not: 55 } }, select: { id: true } });
+    expect(prisma.venue.update).toHaveBeenCalledWith({ where: { id: 33 }, data: { latitude: 59.33, longitude: 18.06 } });
+    expect(res.body.moved_ids).toEqual([80]);
+  });
+
+  it('sets the venue text with no Venue row for a show that has no city', async () => {
+    prisma.concert.findUnique.mockResolvedValue({ ...storedTho998, city_id: null, venue_id: null });
+
+    await patchTho998({ venue: 'Nalen' }).expect(200);
+
+    expect(prisma.$queryRaw).not.toHaveBeenCalled();
+    expect(prisma.concert.update).toHaveBeenCalledWith(expect.objectContaining({ data: { venue: 'Nalen', venue_id: null } }));
+  });
+
+  it('moves a past show\'s date and keeps its time of day', async () => {
+    prisma.concert.findUnique.mockResolvedValue({ ...storedTho998, concert_date: new Date('2020-05-01T18:00:00Z') });
+
+    const res = await patchTho998({ concert_date: '2020-05-02' });
+
+    expect(res.status).toBe(200);
+    expect(prisma.concert.update.mock.calls[0][0].data.concert_date.toISOString()).toBe('2020-05-02T18:00:00.000Z');
+  });
+
+  it('writes the show, the venue and the others in one transaction, so a failure leaves none of them moved', async () => {
+    prisma.concert.findMany.mockResolvedValue([{ id: 70 }]);
+    prisma.concert.update.mockRejectedValue(new Error('boom'));
+    const quiet = vi.spyOn(console, 'error').mockImplementation(() => {});
+
+    const res = await patchTho998({ latitude: 1, longitude: 2 });
+
+    expect(res.status).toBe(500);
+    expect(prisma.$transaction).toHaveBeenCalledTimes(1);
+    quiet.mockRestore();
   });
 });
 
