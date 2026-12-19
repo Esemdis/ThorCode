@@ -1820,11 +1820,13 @@ describe('PATCH /bands/setlists/bulk with a null setlist (THO-1096)', () => {
     prisma.band.updateMany = vi.fn(async () => ({ count: 1 }));
     const songs = { songs: ['Flying Whales'], url: 'https://www.setlist.fm/x' };
 
-    const res = await bulkSetlistsTho1096([{ id: 1, setlist: null }, { id: 2, setlist: songs }]);
+    // An entry with no setlist key leaves the stored setlist alone, as before:
+    // only an explicit null clears it.
+    const res = await bulkSetlistsTho1096([{ id: 1, setlist: null }, { id: 2, setlist: songs }, { id: 3 }]);
 
     expect(res.status).toBe(200);
-    expect(res.body).toEqual({ ok: true, updated: 2 });
+    expect(res.body).toEqual({ ok: true, updated: 3 });
     const data = prisma.band.updateMany.mock.calls.map(([arg]) => [arg.where.id, arg.data.setlist]);
-    expect(data).toEqual([[1, PrismaTho1096.DbNull], [2, songs]]);
+    expect(data).toEqual([[1, PrismaTho1096.DbNull], [2, songs], [3, undefined]]);
   });
 });
