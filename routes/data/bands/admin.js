@@ -284,11 +284,15 @@ router.patch('/concerts/:concertId', auth, roleCheck(['ADMIN']), async (req, res
     if (edit.error) return res.status(400).json({ error: edit.error });
 
     const { updated, movedIds } = await prisma.$transaction(async (tx) => {
+      // Read again inside: another admin may have moved the show to another
+      // Venue since the first read, and the position goes to the Venue it is at.
+      const current = await tx.concert.findUnique({ where: { id: concertId }, select: { city_id: true, venue_id: true } });
+      if (!current) return { updated: null, movedIds: [] };
       const data = { ...edit.changes };
       if (edit.changes.venue !== undefined) {
-        data.venue_id = await venueId(tx, { name: edit.changes.venue, cityId: concert.city_id });
+        data.venue_id = await venueId(tx, { name: edit.changes.venue, cityId: current.city_id });
       }
-      const venueNow = data.venue_id !== undefined ? data.venue_id : concert.venue_id;
+      const venueNow = data.venue_id !== undefined ? data.venue_id : current.venue_id;
 
       let moved = [];
       if (edit.position) {
@@ -314,6 +318,7 @@ router.patch('/concerts/:concertId', auth, roleCheck(['ADMIN']), async (req, res
       return { updated: row, movedIds: moved };
     });
 
+    if (!updated) return res.status(404).json({ error: 'Concert not found' });
     res.json({ concert: updated, moved_ids: movedIds });
   } catch (error) {
     console.error(`Error editing concert ${concertId}:`, error);

@@ -1364,6 +1364,16 @@ describe('PATCH /concerts/:concertId (THO-998)', () => {
     expect(prisma.concert.update.mock.calls[0][0].data.concert_date.toISOString()).toBe('2020-05-02T18:00:00.000Z');
   });
 
+  it('puts the position on the Venue the show is at now, not the one the first read saw', async () => {
+    prisma.concert.findUnique
+      .mockResolvedValueOnce(storedTho998)
+      .mockResolvedValueOnce({ city_id: 4, venue_id: 12 });
+
+    await patchTho998({ latitude: 1, longitude: 2 }).expect(200);
+
+    expect(prisma.venue.update).toHaveBeenCalledWith({ where: { id: 12 }, data: { latitude: 1, longitude: 2 } });
+  });
+
   it('writes the show, the venue and the others in one transaction, so a failure leaves none of them moved', async () => {
     prisma.concert.findMany.mockResolvedValue([{ id: 70 }]);
     prisma.concert.update.mockRejectedValue(new Error('boom'));
