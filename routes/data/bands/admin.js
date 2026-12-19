@@ -187,8 +187,15 @@ router.patch('/bands/setlists/bulk', auth, roleCheck(['SYSTEM']), async (req, re
   try {
     for (let i = 0; i < updates.length; i += 25) {
       const chunk = updates.slice(i, i + 25);
+      // A null setlist (python-crohn's "setlist.fm has nothing") is stored as
+      // SQL NULL. A plain null into this Json? column is stored as the JSON
+      // value null, which the `equals: Prisma.DbNull` checks (setlist-pending,
+      // the health panel) do not see as "no setlist" (THO-1096).
       await prisma.$transaction(chunk.map(({ id, setlist }) =>
-        prisma.band.updateMany({ where: { id }, data: { setlist, setlist_updated_at: now } })));
+        prisma.band.updateMany({
+          where: { id },
+          data: { setlist: setlist === null ? Prisma.DbNull : setlist, setlist_updated_at: now },
+        })));
       updated += chunk.length;
     }
     res.json({ ok: true, updated });
