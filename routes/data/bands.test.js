@@ -1802,3 +1802,34 @@ describe('PATCH /bands/:bandId source urls (THO-976)', () => {
     expect(prisma.band.update.mock.calls[0][0].data).toEqual({ songkick_url: null, bandsintown_url: null });
   });
 });
+
+describe('PATCH /bands/setlists/bulk with a null setlist (THO-1096)', () => {
+  // python-crohn sends { id, setlist: null } for a band setlist.fm has nothing
+  // for. A plain null into a Json? column is stored by Prisma 6 as the JSON
+  // value null, not SQL NULL, so every `setlist: { equals: Prisma.DbNull }`
+  // check (setlist-pending, the health panel's "no setlist" count) missed the
+  // band and the health panel counted it as a stale setlist instead.
+  const requireTho1096 = createRequire(import.meta.url);
+  const { Prisma: PrismaTho1096 } = requireTho1096('@prisma/client');
+  const bulkSetlistsTho1096 = (body) => request(app)
+    .patch('/bands/setlists/bulk')
+    .set(...authHeader({ id: 'scraper', role: 'SYSTEM' }))
+    .send(body);
+
+  it('stores a null setlist as SQL NULL and a real one as it came', async () => {
+    prisma.band.updateMany = vi.fn(async () => ({ count: 1 }));
+    const songs = { songs: ['Flying Whales'], url: 'https://www.setlist.fm/x' };
+
+    // An entry with no setlist key leaves the stored setlist alone, as before:
+    // only an explicit null clears it.
+    const res = await bulkSetlistsTho1096([{ id: 1, setlist: null }, { id: 2, setlist: songs }, { id: 3 }]);
+
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({ ok: true, updated: 3 });
+    const data = prisma.band.updateMany.mock.calls.map(([arg]) => [arg.where.id, arg.data.setlist]);
+    expect(data).toEqual([[1, PrismaTho1096.DbNull], [2, songs], [3, undefined]]);
+    // toEqual cannot tell DbNull from JsonNull (both have no own properties),
+    // and JsonNull is the very value this fix stops writing.
+    expect(data[0][1]).toBe(PrismaTho1096.DbNull);
+  });
+});
