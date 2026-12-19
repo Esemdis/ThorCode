@@ -17,6 +17,8 @@ const roleCheck = require('../../../middlewares/roleCheck');
 const prisma = require('../../../prisma/client');
 const { Prisma } = require('@prisma/client');
 const { detachAttendances, withDetach } = require('../../../utils/mediaDetach');
+const { parseConcertEdit } = require('../../../utils/concertEdit');
+const { venueId } = require('../../../utils/venueMatch');
 
 /**
  * Match unsearched bands to Spotify artists, so the overview has photos before
@@ -244,6 +246,84 @@ router.delete('/concerts/:concertId', auth, roleCheck(['ADMIN']), async (req, re
   }, { timeout: 30000 });
 
   res.json({ deleted: concertId });
+});
+
+// The fields the admin screen needs back to move a pin and redraw a card.
+const EDITED_CONCERT_SELECT = {
+  id: true, concert_date: true, venue: true, venue_id: true, city: true, latitude: true, longitude: true,
+};
+
+/**
+ * PATCH /concerts/:concertId — an admin fixes a show's date, venue or position
+ * by hand (THO-998), where a wrong one could only be deleted and re-scraped.
+ *
+ * - Position: moves this show, its Venue row and every other show filed under
+ *   the same Venue, because one building is one position (venueMatch.js). The
+ *   ids of the other shows come back in `moved_ids` so the map can move their
+ *   pins too.
+ * - Venue: points this show at the Venue the new name names in its city (found
+ *   or made, with no position of its own), and leaves the old Venue row as it
+ *   was. A wrong venue on one show is a different building, not a misspelling,
+ *   so the shared row is never renamed. The show keeps its pin unless the same
+ *   request sends a position.
+ * - Date: any show, past ones too. Shared albums are grouped by date and city
+ *   (utils/mediaAlbumShare.js), so moving a past show's date can regroup one.
+ *
+ * Not locked in: a re-sync can write the source's date or venue back over an
+ * edit to a show still to come (movedFields in ingest.js). A past show's stays.
+ */
+router.patch('/concerts/:concertId', auth, roleCheck(['ADMIN']), async (req, res) => {
+  const concertId = parseInt(req.params.concertId, 10);
+  if (Number.isNaN(concertId)) return res.status(400).json({ error: 'Invalid concert id' });
+
+  try {
+    const concert = await prisma.concert.findUnique({ where: { id: concertId } });
+    if (!concert) return res.status(404).json({ error: 'Concert not found' });
+
+    const edit = parseConcertEdit(req.body, concert);
+    if (edit.error) return res.status(400).json({ error: edit.error });
+
+    const { updated, movedIds } = await prisma.$transaction(async (tx) => {
+      // Read again inside: another admin may have moved the show to another
+      // Venue since the first read, and the position goes to the Venue it is at.
+      const current = await tx.concert.findUnique({ where: { id: concertId }, select: { city_id: true, venue_id: true } });
+      if (!current) return { updated: null, movedIds: [] };
+      const data = { ...edit.changes };
+      if (edit.changes.venue !== undefined) {
+        data.venue_id = await venueId(tx, { name: edit.changes.venue, cityId: current.city_id });
+      }
+      const venueNow = data.venue_id !== undefined ? data.venue_id : current.venue_id;
+
+      let moved = [];
+      if (edit.position) {
+        const { latitude, longitude } = edit.position;
+        // Concert.latitude/longitude are strings, Venue's are floats.
+        Object.assign(data, { latitude: String(latitude), longitude: String(longitude) });
+        if (venueNow != null) {
+          const others = await tx.concert.findMany({
+            where: { venue_id: venueNow, id: { not: concertId } },
+            select: { id: true },
+          });
+          moved = others.map((o) => o.id);
+          await tx.venue.update({ where: { id: venueNow }, data: { latitude, longitude } });
+          if (moved.length) {
+            await tx.concert.updateMany({
+              where: { id: { in: moved } },
+              data: { latitude: data.latitude, longitude: data.longitude },
+            });
+          }
+        }
+      }
+      const row = await tx.concert.update({ where: { id: concertId }, data, select: EDITED_CONCERT_SELECT });
+      return { updated: row, movedIds: moved };
+    });
+
+    if (!updated) return res.status(404).json({ error: 'Concert not found' });
+    res.json({ concert: updated, moved_ids: movedIds });
+  } catch (error) {
+    console.error(`Error editing concert ${concertId}:`, error);
+    res.status(500).json({ error: 'Internal server error' });
+  }
 });
 
 module.exports = router;
