@@ -17,7 +17,8 @@ describe('redactClientErrorText', () => {
     const jwt = 'eyJhbGciOiJIUzI1NiJ9.eyJpZCI6InUxIn0.abcDEF123_-';
     expect(redactClientErrorText(`token ${jwt} here`)).toBe('token [token] here');
     expect(redactClientErrorText('Authorization: Bearer abc.def-123')).toBe('Authorization: Bearer [token]');
-    expect(redactClientErrorText('no account for zoë.x+1@mail.example.co')).not.toContain('@mail.example.co');
+    expect(redactClientErrorText('no account for zoë.x+1@mail.example.co')).toBe('no account for [email]');
+    expect(redactClientErrorText('to Åsa.Öberg@exämple.se now')).toBe('to [email] now');
   });
 
   it("drops a URL's query and fragment and keeps the address", () => {
@@ -55,6 +56,19 @@ describe('cleanClientErrorView', () => {
 });
 
 describe('clientErrorReportFrom', () => {
+  it('cuts a field to twice its limit before redacting, so a huge field costs bounded work', () => {
+    // A token past twice the limit is never looked at, and cannot reach the
+    // log either: it is beyond the final cut.
+    const pad = 'a '.repeat(CLIENT_ERROR_LIMITS.message);
+    const report = clientErrorReportFrom({ message: `${pad}zoe@example.com` });
+    expect(report.message).not.toContain('zoe@example.com');
+    expect(report.message.length).toBe(CLIENT_ERROR_LIMITS.message + 1);
+    // A token straddling the final cut is still whole when it is redacted.
+    const straddle = clientErrorReportFrom({ message: `${'b '.repeat(CLIENT_ERROR_LIMITS.message / 2 - 3)}zoe@example.com` });
+    expect(straddle.message).toContain('[em');
+    expect(straddle.message).not.toContain('zoe');
+  });
+
   it('keeps only the whitelisted fields', () => {
     const report = clientErrorReportFrom({
       kind: 'error', message: 'boom', commit: 'ABCDEF1', password: 'x', email: 'a@b.cd', headers: { a: 1 },

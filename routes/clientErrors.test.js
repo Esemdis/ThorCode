@@ -21,9 +21,10 @@ function clientErrorsAppTho922() {
 }
 
 let clientErrorsIpTho922 = 0;
-// Each test reports from its own address, so the per-IP limit of one does not
-// spend another's budget. The all-callers limit is module-level too, and the
-// whole file stays well under it.
+// Each test reports from its own address, so the per-IP limit of 20 is not
+// spent by another test. The all-callers limit (100) is module-level too; the
+// tests above its own describe stay well under it, and that describe loads a
+// fresh copy of the router so it starts from zero.
 const nextClientErrorsIpTho922 = () => `198.51.100.${++clientErrorsIpTho922}`;
 
 const CLIENT_ERROR_SAMPLE_THO922 = {
@@ -138,5 +139,27 @@ describe('POST /client-errors (THO-922)', () => {
     expect(route).toBeGreaterThan(-1);
     expect(bigParser).toBeGreaterThan(-1);
     expect(route).toBeLessThan(bigParser);
+  });
+});
+
+describe('POST /client-errors, the limit for all callers together (THO-922)', () => {
+  it('stops the 101st report in a quarter hour whatever address it comes from', async () => {
+    // A fresh copy of the router, so its limiters start empty: the tests above
+    // spent part of the module-level budget.
+    const routerPath = require.resolve('./clientErrors.js');
+    delete require.cache[routerPath];
+    const freshRouterTho922 = require('./clientErrors.js');
+    expect(freshRouterTho922).not.toBe(clientErrorsRouterTho922);
+    expect(freshRouterTho922.CLIENT_ERRORS_ALL_KEY).toBe('client-errors-all');
+    const app = express();
+    app.set('trust proxy', 1);
+    app.use(freshRouterTho922);
+    // One address each, so the per-IP limit of 20 never applies.
+    for (let i = 1; i <= 100; i++) {
+      expect((await postClientError(app, CLIENT_ERROR_SAMPLE_THO922, `192.0.2.${i}`)).status).toBe(204);
+    }
+    expect((await postClientError(app, CLIENT_ERROR_SAMPLE_THO922, '192.0.2.200')).status).toBe(429);
+    expect((await postClientError(app, CLIENT_ERROR_SAMPLE_THO922, '2001:db8::1')).status).toBe(429);
+    expect(logged).toHaveLength(100);
   });
 });

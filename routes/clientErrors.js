@@ -10,7 +10,10 @@ const { clientErrorReportFrom, clientErrorLogLine } = require('../utils/clientEr
 // the app-wide 10 MB JSON parser (body-parser skips a body that is already
 // parsed, so a later, smaller limit would never apply) and guards itself:
 // - a per-IP limit (an IPv6 /64, through rateLimiter), then one for all callers
-//   together, so a flood from many addresses still cannot fill the disk;
+//   together. That one bounds growth, it does not stop it: 100 reports per
+//   quarter hour at the 8 KB cap is at most about 75 MB a day. Docker's
+//   json-file driver keeps that forever unless the host sets `max-size` /
+//   `max-file` log rotation, which is recommended (README);
 // - its own body cap, a few KB, checked before anything is parsed;
 // - only whitelisted fields, cut and redacted (utils/clientErrorReport.js).
 // Neither headers nor the address are logged. The answer is an empty 204 (or a
@@ -24,10 +27,12 @@ const clientErrorsPerIp = rateLimiter({
   message: 'Too many error reports.',
 });
 
+const CLIENT_ERRORS_ALL_KEY = 'client-errors-all';
+
 const clientErrorsAll = rateLimiter({
   windowMs: 15 * 60 * 1000,
-  max: 600,
-  keyGenerator: () => 'client-errors-all',
+  max: 100,
+  keyGenerator: () => CLIENT_ERRORS_ALL_KEY,
   message: 'Too many error reports.',
 });
 
@@ -57,3 +62,4 @@ router.use('/client-errors', (err, _req, res, _next) => {
 
 module.exports = router;
 module.exports.CLIENT_ERRORS_BODY_LIMIT = CLIENT_ERRORS_BODY_LIMIT;
+module.exports.CLIENT_ERRORS_ALL_KEY = CLIENT_ERRORS_ALL_KEY;

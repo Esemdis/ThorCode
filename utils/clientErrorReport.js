@@ -31,7 +31,9 @@ const CLIENT_ERROR_KINDS = new Set(['render', 'error', 'rejection']);
 // A JWT: three base64url segments, the first two starting `eyJ` ("{"").
 const JWT_PATTERN = /eyJ[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]*/g;
 const AUTH_SCHEME_PATTERN = /\b(Bearer|Basic|Token)\s+[A-Za-z0-9._~+/=-]+/gi;
-const EMAIL_PATTERN = /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g;
+// Unicode letters and digits on both sides: an ASCII-only class left the
+// non-ASCII part of `zoë.x+1@…` in the log.
+const EMAIL_PATTERN = /[\p{L}\p{N}._%+-]+@[\p{L}\p{N}.-]+\.[\p{L}]{2,}/gu;
 // A URL's query and fragment can hold anything (a reset token, an OAuth code,
 // a share token): keep the address, drop what follows `?` or `#`.
 const URL_QUERY_PATTERN = /(\bhttps?:\/\/[^\s?#)'"`]*)[?#][^\s)'"`]*/gi;
@@ -52,10 +54,14 @@ function redactClientErrorText(text) {
     .replace(LONG_OPAQUE_PATTERN, '[token]');
 }
 
-/** A string field: redacted first, then cut, so a cut cannot split a token past its pattern. */
+/**
+ * A string field: cut to twice its limit, redacted, then cut to the limit.
+ * The first cut bounds the regex work an 8 KB body can cost; the margin means
+ * a token that straddles the final cut is still whole when it is redacted.
+ */
 function cleanClientErrorString(value, max) {
   if (typeof value !== 'string' || value === '') return undefined;
-  const redacted = redactClientErrorText(value);
+  const redacted = redactClientErrorText(value.slice(0, max * 2));
   return redacted.length > max ? `${redacted.slice(0, max)}…` : redacted;
 }
 
