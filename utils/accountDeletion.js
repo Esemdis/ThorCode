@@ -36,7 +36,6 @@ const ACCOUNT_DELETION_ORDER = [
   // missed-band notes. ConcertDelivery cascades from the wishlist.
   { model: 'concertAttendance', where: (userId) => ({ wishlist_rel: { user_id: userId } }) },
   { model: 'wishlistBandReference', where: (userId) => ({ wishlist_rel: { user_id: userId } }) },
-  { model: 'activityLog', where: (userId) => ({ wishlist_rel: { user_id: userId } }) },
   { model: 'wishlist', where: (userId) => ({ user_id: userId }) },
   { model: 'oAuth', where: (userId) => ({ user: userId }) },
   // Reviews by user, before trips: a trip's own reviews would cascade with it,

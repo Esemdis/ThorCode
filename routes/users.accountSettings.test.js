@@ -19,7 +19,6 @@ const prisma = installFakePrisma({
   mediaShareLink: { findMany: vi.fn(async () => []) },
   concertAttendance: { deleteMany: accountSettingsDeleteMany('concertAttendance') },
   wishlistBandReference: { deleteMany: accountSettingsDeleteMany('wishlistBandReference') },
-  activityLog: { deleteMany: accountSettingsDeleteMany('activityLog') },
   wishlist: { deleteMany: accountSettingsDeleteMany('wishlist') },
   oAuth: { deleteMany: accountSettingsDeleteMany('oAuth') },
   itemReview: { deleteMany: accountSettingsDeleteMany('itemReview') },

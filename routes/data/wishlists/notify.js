@@ -28,7 +28,6 @@ const roleCheck = require("../../../middlewares/roleCheck");
 const prisma = require("../../../prisma/client");
 const { subscriptionMatches, followedBandsByUser } = require("../../../utils/notificationMatch");
 const { buildDiscordEmbeds } = require("../../../utils/discordEmbeds");
-const { logActivity } = require("./shared");
 
 // The concert row both passes post, and the subscription pass matches against.
 // Read back rather than taken from the payload: the scraper sends city as the
@@ -195,7 +194,8 @@ router.post(
       const news = await readNews(requestIds);
       const ledger = await deliveryLedger(requestIds);
 
-      // All wishlists — needed for activity logs regardless of webhook
+      // All wishlists, with or without a webhook: the no-webhook count and the
+      // subscription pass need them too
       const allWishlists = await prisma.wishlist.findMany({
         include: {
           bands: {
@@ -255,14 +255,9 @@ router.post(
 
       const subscriptionNotified = await notifySubscribers(news, allWishlists, reportedByWishlist, ledger);
 
-      // Activity logs — all wishlists that have the band, only when concerts
-      // were inserted. A show whose post failed somewhere comes back on the
-      // next sync, and the feeds already have it: only the shows they have
-      // not been told about are logged.
-      //
-      // An act joining a known show is not a new show, and the batch it rides
-      // in can be another act's: logged here, it would read as a new concert
-      // for whichever band the scraper filed it under.
+      // The shows already announced: reported just now, or stamped
+      // announced_at by an earlier sync. The rest of this request's shows are
+      // stamped below.
       const announced = new Set([
         ...news.filter((item) => item.added).map((item) => item.concert.id),
         ...(requestIds.length
@@ -272,21 +267,6 @@ router.post(
             })).filter((c) => c.announced_at != null).map((c) => c.id)
           : []),
       ]);
-      for (const wishlist of allWishlists) {
-        const matchedBands = bands.filter(
-          (b) => b.inserted > 0 && wishlist.bands.some((ref) => ref.band_rel.id === b.band_id),
-        );
-        for (const band of matchedBands) {
-          const all = band.concerts || [];
-          const fresh = all.filter((c) => !announced.has(c.concert_id));
-          if (fresh.length === 0) continue;
-          const countries = [...new Set(fresh.map((c) => c.country).filter(Boolean))];
-          await logActivity(wishlist.id, "BAND_ADDED", {
-            band_name: band.name, band_id: band.band_id,
-            inserted: fresh.length === all.length ? band.inserted : fresh.length, countries,
-          });
-        }
-      }
       const unannounced = requestIds.filter((id) => !announced.has(id));
       if (unannounced.length > 0) {
         await prisma.concert.updateMany({

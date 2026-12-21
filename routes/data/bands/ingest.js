@@ -15,7 +15,6 @@ const { loadBandMatcher } = require('../../../utils/bandLookup');
 const auth = require('../../../auth/verifyJWT');
 const roleCheck = require('../../../middlewares/roleCheck');
 const prisma = require('../../../prisma/client');
-const { logActivity } = require('../../../utils/activityLog');
 const { storedCity } = require('../../../utils/cityMatch');
 const { venueId } = require('../../../utils/venueMatch');
 const { loadBulkCandidates } = require('../../../utils/bulkCandidates');
@@ -515,47 +514,6 @@ router.post(
           },
         };
       }, { timeout: 60000 });
-
-      // Create SOLD_OUT activity logs for every wishlist that has a band at a newly sold-out concert
-      if (result.newlySoldOut.length > 0) {
-        for (const soldOut of result.newlySoldOut) {
-          try {
-            const refs = await prisma.concertBandReference.findMany({
-              where: { concert: soldOut.concertId },
-              select: {
-                band_rel: {
-                  select: {
-                    name: true,
-                    wishlists: { select: { wishlist_id: true } },
-                  },
-                },
-              },
-            });
-
-            const wishlistMap = new Map(); // wishlist_id -> Set of band names
-            for (const ref of refs) {
-              for (const wl of ref.band_rel.wishlists) {
-                if (!wishlistMap.has(wl.wishlist_id)) wishlistMap.set(wl.wishlist_id, new Set());
-                wishlistMap.get(wl.wishlist_id).add(ref.band_rel.name);
-              }
-            }
-
-            // Through logActivity, so each feed keeps to its length like
-            // every other entry does.
-            await Promise.all([...wishlistMap.entries()].map(([wishlistId, bandNames]) =>
-              logActivity(wishlistId, 'SOLD_OUT', {
-                concert_name: soldOut.name,
-                city: soldOut.city,
-                country: soldOut.country,
-                concert_date: soldOut.concert_date,
-                band_names: [...bandNames],
-              })
-            ));
-          } catch (e) {
-            console.error('[SoldOut] Failed to create activity log:', e.message);
-          }
-        }
-      }
 
       res.status(200).json(result);
     } catch (error) {

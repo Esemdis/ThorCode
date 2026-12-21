@@ -14,7 +14,7 @@ const { groupConcertsByBand } = require("../../../utils/concertUpdateGroups");
 const auth = require("../../../auth/verifyJWT");
 const roleCheck = require("../../../middlewares/roleCheck");
 const prisma = require("../../../prisma/client");
-const { ownWishlist, toWishlistAnswer, logActivity, ACTIVITY_KEPT } = require("./shared");
+const { ownWishlist, toWishlistAnswer } = require("./shared");
 
 // The id checks below are declared on each route but were never read, so
 // "/wishlists/abc/…" reached Prisma as NaN and came back a 500.
@@ -214,8 +214,7 @@ router.get(
 
 /**
  * The concerts on a wishlist's bands that arrived after `since` (and no later
- * than `until`, when given), as GET /new sends them, plus the band refs they
- * came from for the activity log.
+ * than `until`, when given), as GET /new sends them.
  */
 async function newConcertsSince(bandIds, since, until) {
   // Still to come, compared by calendar day as the calendar feed does, or
@@ -284,25 +283,7 @@ async function newConcertsSince(bandIds, since, until) {
   const concerts = Array.from(concertMap.values()).sort(
     (a, b) => new Date(a.concert_date || 0) - new Date(b.concert_date || 0),
   );
-  return { refs, concerts };
-}
-
-// Writes the NEW_CONCERTS activity entry for what a visit took in, when there
-// is anything to report.
-async function logNewConcerts(wishlistId, refs, total) {
-  if (total === 0) return;
-  const bandConcertMap = new Map();
-  for (const ref of refs) {
-    const name = ref.band_rel?.name || "Unknown";
-    if (!bandConcertMap.has(name)) bandConcertMap.set(name, { ids: new Set(), countries: new Set() });
-    bandConcertMap.get(name).ids.add(ref.concert_rel.id);
-    if (ref.concert_rel.country) bandConcertMap.get(name).countries.add(ref.concert_rel.country);
-  }
-  const byBand = [...bandConcertMap.entries()]
-    .map(([name, { ids, countries }]) => ({ name, count: ids.size, countries: [...countries] }))
-    .sort((a, b) => b.count - a.count);
-
-  await logActivity(wishlistId, "NEW_CONCERTS", { total, by_band: byBand });
+  return { concerts };
 }
 
 // GET /wishlists/:id/new — concerts added since the user's last visit (cross-device)
@@ -326,7 +307,7 @@ router.get(
 
       const sinceDate = wishlist.last_active_at ?? new Date(0);
       // Taken now, written last: the cursor moves to when this read began, and
-      // only once everything it covers has been read and logged. Written first,
+      // only once everything it covers has been read. Written first,
       // as it was, a failure anywhere below moved it past concerts nobody had
       // been shown — gone from "new since your last visit" for good.
       const visitedAt = new Date();
@@ -335,12 +316,9 @@ router.get(
       // Bounded at visitedAt, which is where the cursor goes (or where the
       // acknowledgement of a peek will put it): a concert inserted while this
       // runs is left for next time rather than shown now and again then.
-      const { refs, concerts } = await newConcertsSince(bandIds, sinceDate, visitedAt);
+      const { concerts } = await newConcertsSince(bandIds, sinceDate, visitedAt);
 
-      // A peek logs nothing either: it would log the same concerts on every
-      // load until they were seen. POST /new/seen logs them once.
       if (!peek) {
-        await logNewConcerts(wishlistId, refs, concerts.length);
         // Any device hitting this endpoint moves the cursor — forward only, so
         // a slow read from an old client cannot undo a newer acknowledgement.
         await prisma.wishlist.updateMany({
@@ -385,7 +363,7 @@ router.post(
     try {
       const errors = validationResult(req);
       if (!errors.isEmpty()) return res.status(400).json({ error: errors.array()[0].msg });
-      const wishlist = await ownWishlist(req, res, { include: { bands: true } });
+      const wishlist = await ownWishlist(req, res);
       if (!wishlist) return;
 
       const now = new Date();
@@ -393,11 +371,10 @@ router.post(
       if (Number.isNaN(asOf.getTime())) return res.status(400).json({ error: "as_of must be a date and time" });
       const until = asOf > now ? now : asOf;
 
-      // A compare-and-swap on the cursor as it was read, so what gets logged is
-      // exactly the stretch this request moved it over. A plain "if earlier"
-      // update let a phone acknowledging at T1 and a laptop at T2 both start
-      // from the same cursor and log the concerts up to T1 twice. Lost to
-      // another device, it reads the cursor again and tries from there.
+      // A compare-and-swap on the cursor as it was read, so a phone
+      // acknowledging at T1 and a laptop at T2 cannot both start from the same
+      // cursor and write over each other. Lost to another device, it reads the
+      // cursor again and tries from there.
       let since = wishlist.last_active_at;
       for (let attempt = 0; attempt < 3; attempt += 1) {
         if (since && until <= since) return res.json({ moved: false });
@@ -410,18 +387,6 @@ router.post(
         const fresh = await prisma.wishlist.findUnique({ where: { id: wishlist.id }, select: { last_active_at: true } });
         if (!fresh) return res.json({ moved: false });
         since = fresh.last_active_at;
-      }
-
-      // After the move, and not fatal: the feed is a record of what was taken
-      // in, and failing here must not leave the badge claiming news the user
-      // has just read. The bands are as they are now, not as they were at the
-      // peek: a band added in between has its shows on the map already.
-      try {
-        const bandIds = wishlist.bands.map((b) => b.band_id);
-        const { refs, concerts } = await newConcertsSince(bandIds, since ?? new Date(0), until);
-        await logNewConcerts(wishlist.id, refs, concerts.length);
-      } catch (error) {
-        console.error("Error logging seen concerts:", error);
       }
 
       res.json({ moved: true });
@@ -500,35 +465,6 @@ router.get(
       res.json({ groups: groupConcertsByBand(result) });
     } catch (error) {
       console.error("Error fetching recent concerts:", error);
-      return res.status(500).json({ error: "Internal server error" });
-    }
-  }
-);
-
-// GET /wishlists/:id/activity — the wishlist's activity feed, newest first
-router.get(
-  "/wishlists/:id/activity",
-  [auth, roleCheck(["ADMIN", "USER"]), param("id").isInt().withMessage("Wishlist ID must be an integer")],
-  async (req, res) => {
-    try {
-      if (invalid(req, res)) return;
-      const wishlist = await ownWishlist(req, res, { select: { id: true } });
-      if (!wishlist) return;
-
-      const logs = await prisma.activityLog.findMany({
-        where: { wishlist_id: wishlist.id },
-        orderBy: { created_at: "desc" },
-        take: ACTIVITY_KEPT,
-      });
-
-      // Parsed one entry at a time: `data` is a text column, and one entry
-      // that is not JSON used to take the whole feed down with it.
-      const parse = (text) => { try { return JSON.parse(text); } catch { return null; } };
-      res.json({
-        activity: logs.map((log) => ({ ...log, data: parse(log.data) })),
-      });
-    } catch (error) {
-      console.error("Error fetching activity log:", error);
       return res.status(500).json({ error: "Internal server error" });
     }
   }
