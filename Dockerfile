@@ -48,7 +48,15 @@ RUN npm ci --omit=dev
 
 COPY . .
 
-RUN mkdir -p /doppler
+# HOME has to be set and writable: uid 99 has no passwd entry in this image, so
+# HOME would be `/`, `doppler run` could not create `/.doppler` and the container
+# would not boot.
+RUN mkdir -p /doppler /home/app && chown 99:100 /doppler /home/app
+ENV HOME=/home/app
+
+# Unraid's nobody:users, which owns its shares, so a compromised process is not
+# root over the media archive. /app stays root-owned: nothing writes there.
+USER 99:100
 
 # Set here rather than left to Doppler, because it decides what a client is
 # told when something breaks: outside production, every 500 — from index.js's

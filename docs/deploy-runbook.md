@@ -10,6 +10,8 @@ image, until someone resolves it by hand. This is that by hand.
 The names in angle brackets are yours to fill in: `<thorcode-container>` and
 `<watchtower-container>` are the container names on Unraid, and
 `<doppler-host-dir>` is the host path mapped to `/doppler` in the template.
+The container runs as `99:100`, so that folder must be owned by it (see "The
+Unraid container template" in `concert-media-runbook.md`).
 
 ## How images are tagged
 
@@ -125,6 +127,11 @@ in the older image at all. An image that predates a migration the database has
 finished is running against a schema newer than its own: check that the
 migrations in between only added things.
 
+An image from before the container ran as `99:100` does not boot with
+`--user 99:100`: remove that from **Extra Parameters** first. It then runs as
+root, so when you return to normal, put the flag back and run the `chown` in
+"The Unraid container template" (`concert-media-runbook.md`) again.
+
 Watchtower leaves a pinned sha alone, since the tag never changes.
 
 ## 6. Return to normal
@@ -132,7 +139,8 @@ Watchtower leaves a pinned sha alone, since the tag never changes.
 1. Merge the fix (a corrected migration, or the code that goes with the data
    fix) and wait for the `main` run to push the new `:latest`.
 2. Set the template's **Repository** back to `ghcr.io/esemdis/thorcode:latest`
-   and apply.
+   and apply. If you removed `--user 99:100` to go back, add it again and run
+   the `chown` in "The Unraid container template" first.
 3. Check the log shows the migrations applied and the server listening.
 4. `docker start <watchtower-container>`.
 
