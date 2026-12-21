@@ -40,6 +40,8 @@ describe('the production image (THO-1117)', () => {
     expect(instructionsTho1117).toMatch(/^USER 99:100$/m);
     expect(instructionsTho1117).toMatch(/^ENV HOME=\/home\/app$/m);
     expect(instructionsTho1117).toMatch(/mkdir -p \/doppler \/home\/app && chown 99:100 \/doppler \/home\/app/);
+    // The other way round, the mkdir runs as 99 and fails the build.
+    expect(instructionsTho1117.indexOf('USER 99:100')).toBeGreaterThan(instructionsTho1117.indexOf('mkdir -p /doppler'));
   });
 
   it('leaves tests, docs and workflows out of the image', () => {

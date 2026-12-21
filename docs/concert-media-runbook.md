@@ -216,21 +216,21 @@ secrets, and removing it stops the app rather than this feature.
 Run the container as Unraid's `nobody:users`: add `--user 99:100` to **Extra
 Parameters**, once the running image is one that declares `USER 99:100`. An
 older image does not boot with the flag: it has `HOME=/`, and `doppler run`
-cannot write there. Both host folders must be owned by that user. Check the
-folders themselves (`-d`) and then what is in the share:
+cannot write there. Everything in both host folders must be owned by that user.
+This lists whatever is not, at any depth, and prints nothing when all is well:
 
 ```sh
-ls -lnd /mnt/user/concert-media <doppler-host-dir>
-ls -ln /mnt/user/concert-media /mnt/user/concert-media/{archive,cache,incoming} <doppler-host-dir>
+find /mnt/user/concert-media <doppler-host-dir> ! -user 99 -ls -o ! -group 100 -ls
 ```
 
-If anything is owned by someone else, fix it. Do this again after the first
-deploy of the non-root image, since the old container kept creating files as root
-until then:
+If it lists anything, fix it:
 
 ```sh
 chown -R 99:100 /mnt/user/concert-media <doppler-host-dir>
 ```
+
+Run the check again after the first deploy of the non-root image: until then the
+old container keeps creating files as root.
 
 The rendition container writes into the same folders, so give it `--user 99:100`
 too. Otherwise it may be unable to write renditions into existing show folders,

@@ -139,7 +139,8 @@ Watchtower leaves a pinned sha alone, since the tag never changes.
 1. Merge the fix (a corrected migration, or the code that goes with the data
    fix) and wait for the `main` run to push the new `:latest`.
 2. Set the template's **Repository** back to `ghcr.io/esemdis/thorcode:latest`
-   and apply.
+   and apply. If you removed `--user 99:100` to go back, add it again and run
+   the `chown` in "The Unraid container template" first.
 3. Check the log shows the migrations applied and the server listening.
 4. `docker start <watchtower-container>`.
 
