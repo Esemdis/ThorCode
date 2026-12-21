@@ -214,21 +214,27 @@ Leave the existing `/doppler` mapping alone — it is how the container gets its
 secrets, and removing it stops the app rather than this feature.
 
 Run the container as Unraid's `nobody:users`: add `--user 99:100` to **Extra
-Parameters**. Both host folders must be owned by that user. Check with:
+Parameters**, once the running image is one that declares `USER 99:100`. An
+older image does not boot with the flag: it has `HOME=/`, and `doppler run`
+cannot write there. Both host folders must be owned by that user. Check the
+folders themselves (`-d`) and then what is in the share:
 
 ```sh
+ls -lnd /mnt/user/concert-media <doppler-host-dir>
 ls -ln /mnt/user/concert-media /mnt/user/concert-media/{archive,cache,incoming} <doppler-host-dir>
 ```
 
-If anything is owned by someone else, fix it once:
+If anything is owned by someone else, fix it. Do this again after the first
+deploy of the non-root image, since the old container kept creating files as root
+until then:
 
 ```sh
 chown -R 99:100 /mnt/user/concert-media <doppler-host-dir>
 ```
 
 The rendition container writes into the same folders, so give it `--user 99:100`
-too. Otherwise the folders it creates belong to another user, and the API cannot
-move or delete the files inside them.
+too. Otherwise it may be unable to write renditions into existing show folders,
+and the API cannot move or delete files in the folders it creates.
 
 Make the share itself visible over SMB. Being able to open the folder from a
 desktop and see readable names is half the value of the on-disk layout, and it

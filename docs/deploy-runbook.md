@@ -127,6 +127,11 @@ in the older image at all. An image that predates a migration the database has
 finished is running against a schema newer than its own: check that the
 migrations in between only added things.
 
+An image from before the container ran as `99:100` does not boot with
+`--user 99:100`: remove that from **Extra Parameters** first. It then runs as
+root, so when you return to normal, put the flag back and run the `chown` in
+"The Unraid container template" (`concert-media-runbook.md`) again.
+
 Watchtower leaves a pinned sha alone, since the tag never changes.
 
 ## 6. Return to normal
