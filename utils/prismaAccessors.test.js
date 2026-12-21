@@ -12,7 +12,7 @@ import { PrismaClient } from '@prisma/client';
 // rather than in a route.
 const ACCESSORS = ['oAuth', 'concert', 'band', 'concertBandReference', 'wishlist', 'user', 'concertMedia', 'mediaAlbumShareLink', 'passwordReset',
   // What deleting an account clears (THO-810).
-  'concertAttendance', 'wishlistBandReference', 'activityLog', 'mediaShareLink', 'itemReview', 'tripReview',
+  'concertAttendance', 'wishlistBandReference', 'mediaShareLink', 'itemReview', 'tripReview',
   'trip', 'loadout', 'gearItem', 'travelWishlistItem'];
 
 describe('the Prisma client exposes the models the routes reach for', () => {

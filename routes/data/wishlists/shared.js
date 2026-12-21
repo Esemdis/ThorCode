@@ -83,7 +83,4 @@ function toWishlistAnswer(row) {
   };
 }
 
-// Lives in utils/activityLog.js, which the scraper's ingest writes through too.
-const { logActivity, ACTIVITY_KEPT } = require("../../../utils/activityLog");
-
-module.exports = { rateLimit, ownWishlist, toWishlistAnswer, logActivity, ACTIVITY_KEPT };
+module.exports = { rateLimit, ownWishlist, toWishlistAnswer };

@@ -22,7 +22,6 @@ const prisma = installFakePrisma({
   concertBandReference: { findMany: vi.fn(), deleteMany: vi.fn(), createMany: vi.fn() },
   concertAttendance: { findMany: vi.fn(), deleteMany: vi.fn() },
   concertMedia: { findMany: vi.fn(), deleteMany: vi.fn() },
-  activityLog: { create: vi.fn(async () => ({})), findMany: vi.fn(async () => []), deleteMany: vi.fn() },
   // /bands answers with raw SQL rather than the query builder.
   $queryRaw: vi.fn(async () => []),
   // /bulk's per-concert savepoints. Recorded as the statement text, so a test
@@ -496,24 +495,15 @@ describe('POST /bulk', () => {
       expect(prisma.$queryRaw.mock.calls[0].slice(1)).toEqual(['Cirkus', 'Cirkus', 7, 59.3247, 18.0991]);
     });
 
-    it('keeps a wishlist\'s feed to its fifteen entries when a show sells out', async () => {
-      // Sold-out entries were written straight to the table, past logActivity,
-      // so they were the one kind that never let the oldest fall off the end.
+    it('still hands a show back as newly sold out, and writes no activity entry (THO-1143)', async () => {
       prisma.concert.findUnique.mockResolvedValue(stored());
-      prisma.concertBandReference.findMany
-        .mockResolvedValueOnce([{ band: 1 }])
-        .mockResolvedValueOnce([{ band_rel: { name: 'Gojira', wishlists: [{ wishlist_id: 7 }] } }]);
-      prisma.activityLog.findMany.mockResolvedValue([{ id: 1 }]);
+      prisma.concertBandReference.findMany.mockResolvedValueOnce([{ band: 1 }]);
 
-      await ingest(again({ sold_out: true }));
+      const res = await ingest(again({ sold_out: true }));
 
-      expect(prisma.activityLog.create).toHaveBeenCalledWith({
-        data: expect.objectContaining({ wishlist_id: 7, type: 'SOLD_OUT' }),
-      });
-      expect(prisma.activityLog.findMany).toHaveBeenCalledWith(expect.objectContaining({
-        where: { wishlist_id: 7 }, skip: 15,
-      }));
-      expect(prisma.activityLog.deleteMany).toHaveBeenCalledWith({ where: { id: { in: [1] } } });
+      expect(res.body.newlySoldOut).toHaveLength(1);
+      // Only the lineup's own read: nothing looks up the wishlists to tell.
+      expect(prisma.concertBandReference.findMany).toHaveBeenCalledTimes(1);
     });
 
     it('hands back a show still owed its notification, so the scraper can send it again', async () => {
@@ -634,8 +624,8 @@ describe('POST /bulk', () => {
     });
 
     it('merged into a festival row: hands back a sell-out, which only the event-id path used to report', async () => {
-      // A festival is matched by its name, so the SOLD_OUT entry the feeds show
-      // was written only for shows recognised by their event id.
+      // A festival is matched by its name, so a sell-out was reported only for
+      // shows recognised by their event id.
       prisma.concert.findMany.mockResolvedValue([{
         id: 77, event_id: 'bit_9', name: 'Opeth @ Copenhell', venue: 'Copenhell', city: 'Copenhagen', country: 'DK',
         concert_date: new Date('2027-06-17T00:00:00Z'), latitude: '55.69', longitude: '12.61',

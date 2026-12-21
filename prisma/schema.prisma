@@ -114,10 +114,9 @@ model Concert {
   // scraper only ever announced what it had just inserted, so a failed one was
   // never retried. Which acts are news is on ConcertBandReference.notify_pending.
   notify_pending     Boolean                @default(false)
-  // When the activity feeds were told about the show. A post that failed keeps
-  // notify_pending set and is sent again, and the feeds must not get a second
-  // BAND_ADDED entry for it each time. Null on rows from before it existed,
-  // which nothing announces again.
+  // When the show was first announced. A post that failed keeps notify_pending
+  // set and is sent again, and a show already stamped is not stamped again.
+  // Null on rows from before it existed, which nothing announces again.
   announced_at       DateTime?
   city_id            Int?
   city_rel           City?                  @relation(fields: [city_id], references: [id])
@@ -237,7 +236,6 @@ model Wishlist {
   calendar_token_at DateTime?
   user_rel          User                    @relation("UserWishlists", fields: [user_id], references: [id])
   bands             WishlistBandReference[] @relation("WishlistBands")
-  activity_logs     ActivityLog[]           @relation("WishlistActivityLogs")
   attendance        ConcertAttendance[]     @relation("WishlistAttendance")
   deliveries        ConcertDelivery[]       @relation("WishlistDeliveries")
 }
@@ -300,17 +298,6 @@ model ConcertDelivery {
   band_rel     Band     @relation("BandDeliveries", fields: [band_id], references: [id], onDelete: Cascade)
 
   @@id([concert_id, wishlist_id, band_id])
-  @@index([wishlist_id])
-}
-
-model ActivityLog {
-  id           Int      @id @default(autoincrement())
-  wishlist_id  Int
-  type         String // 'BAND_ADDED' | 'NEW_CONCERTS'
-  data         String // JSON
-  created_at   DateTime @default(now())
-  wishlist_rel Wishlist @relation("WishlistActivityLogs", fields: [wishlist_id], references: [id])
-
   @@index([wishlist_id])
 }
 
