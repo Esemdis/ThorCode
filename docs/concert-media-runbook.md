@@ -213,6 +213,29 @@ Add one volume to the ThorCode container:
 Leave the existing `/doppler` mapping alone — it is how the container gets its
 secrets, and removing it stops the app rather than this feature.
 
+Run the container as Unraid's `nobody:users`: add `--user 99:100` to **Extra
+Parameters**, once the running image is one that declares `USER 99:100`. An
+older image does not boot with the flag: it has `HOME=/`, and `doppler run`
+cannot write there. Everything in both host folders must be owned by that user.
+This lists whatever is not, at any depth, and prints nothing when all is well:
+
+```sh
+find /mnt/user/concert-media <doppler-host-dir> ! -user 99 -ls -o ! -group 100 -ls
+```
+
+If it lists anything, fix it:
+
+```sh
+chown -R 99:100 /mnt/user/concert-media <doppler-host-dir>
+```
+
+Run the check again after the first deploy of the non-root image: until then the
+old container keeps creating files as root.
+
+The rendition container writes into the same folders, so give it `--user 99:100`
+too. Otherwise it may be unable to write renditions into existing show folders,
+and the API cannot move or delete files in the folders it creates.
+
 Make the share itself visible over SMB. Being able to open the folder from a
 desktop and see readable names is half the value of the on-disk layout, and it
 is how you will check the first upload actually landed.

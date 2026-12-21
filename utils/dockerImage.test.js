@@ -35,6 +35,15 @@ describe('the production image (THO-1117)', () => {
     expect(line).toContain('curl');
   });
 
+  it('runs as 99:100 with a writable HOME and doppler folder (THO-1017)', () => {
+    // Without HOME, uid 99 gets `/` and `doppler run` stops the boot.
+    expect(instructionsTho1117).toMatch(/^USER 99:100$/m);
+    expect(instructionsTho1117).toMatch(/^ENV HOME=\/home\/app$/m);
+    expect(instructionsTho1117).toMatch(/mkdir -p \/doppler \/home\/app && chown 99:100 \/doppler \/home\/app/);
+    // The other way round, the mkdir runs as 99 and fails the build.
+    expect(instructionsTho1117.indexOf('USER 99:100')).toBeGreaterThan(instructionsTho1117.indexOf('mkdir -p /doppler'));
+  });
+
   it('leaves tests, docs and workflows out of the image', () => {
     const lines = readTho1117('.dockerignore').split('\n').map((l) => l.trim());
     for (const p of ['**/*.test.js', 'test', 'docs', '.github']) expect(lines).toContain(p);
