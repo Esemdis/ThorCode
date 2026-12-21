@@ -66,6 +66,7 @@ To use the card:
 
 ```bash
 docker run -d --name Thorcode-Rendition --gpus all --restart unless-stopped \
+  --user 99:100 \
   -v /mnt/user/concert-media:/media \
   -e MEDIA_ROOT=/media \
   -e RENDITION_VCODEC=h264_nvenc \
@@ -105,6 +106,7 @@ As a container, from the repository root:
 ```bash
 docker build -f services/rendition/Dockerfile -t thorcode-rendition .
 docker run -d --name Thorcode-Rendition --restart unless-stopped \
+  --user 99:100 \
   -v /mnt/user/concert-media:/media \
   -e MEDIA_ROOT=/media \
   --cpus 4 \
