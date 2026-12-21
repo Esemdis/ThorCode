@@ -10,6 +10,8 @@ image, until someone resolves it by hand. This is that by hand.
 The names in angle brackets are yours to fill in: `<thorcode-container>` and
 `<watchtower-container>` are the container names on Unraid, and
 `<doppler-host-dir>` is the host path mapped to `/doppler` in the template.
+The container runs as `99:100`, so that folder must be owned by it (see "The
+Unraid container template" in `concert-media-runbook.md`).
 
 ## How images are tagged
 
