@@ -250,7 +250,9 @@ model ConcertFollow {
   concert_id  Int
   // 'on_sale_soon', 'on_sale', 'sold_out' or 'unknown' (utils/ticketState.js).
   // Set to the show's state when it is followed, so following a show that is
-  // already on sale says nothing until something changes.
+  // already on sale says nothing until something changes. Or 'unlisted': a
+  // reconcile removed the show, and it is held until this follower has been
+  // told (utils/unlistedShows.js).
   told_state  String
   // When the "on sale today" reminder went out, so it goes once.
   reminded_at DateTime?

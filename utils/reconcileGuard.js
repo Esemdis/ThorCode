@@ -3,9 +3,11 @@
  *
  * A scrape that read one page of thirty shows is a short list, not a schedule
  * that shrank. Acting on it unlinks the band from the other twenty-nine and
- * deletes every show left with no bands and no attendance, which cascades to
- * the follows and to the record of which wishlists were told about it. The
- * next full sync recreates them under new ids and tells every follower again.
+ * deletes every show left with no bands, no attendance and no follower, which
+ * cascades to the record of which wishlists were told about it. A followed one
+ * is held until its followers have been told it is no longer listed
+ * (utils/unlistedShows.js), which here would be false news. The next full sync
+ * then recreates what was deleted under new ids and announces it again.
  */
 
 // Under three future shows a share means nothing: 1 of 1 is a real

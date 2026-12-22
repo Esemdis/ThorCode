@@ -4,13 +4,16 @@ import request from 'supertest';
 import { buildApp, authHeader, installFakePrisma } from '../../test/routeApp.js';
 
 const prisma = installFakePrisma({
-  concert: { findUnique: vi.fn() },
+  concert: { findUnique: vi.fn(), deleteMany: vi.fn(async () => ({ count: 1 })) },
   user: { findUnique: vi.fn(), update: vi.fn(async () => ({})) },
-  concertFollow: { findMany: vi.fn(), upsert: vi.fn(async () => ({})), deleteMany: vi.fn(async () => ({ count: 1 })) },
+  concertFollow: { findMany: vi.fn(), findUnique: vi.fn(async () => null), updateMany: vi.fn(async () => ({ count: 1 })), upsert: vi.fn(async () => ({})), deleteMany: vi.fn(async () => ({ count: 1 })) },
   concertListingCheck: { upsert: vi.fn(async () => ({})) },
   notificationSubscription: { findMany: vi.fn(), findFirst: vi.fn(), findUnique: vi.fn(), create: vi.fn(), delete: vi.fn(), count: vi.fn() },
   band: { findUnique: vi.fn() },
   city: { findUnique: vi.fn() },
+  concertBandReference: { findFirst: vi.fn(async () => null) },
+  $queryRaw: vi.fn(async () => []),
+  $transaction: vi.fn(async (run) => run(prisma)),
 });
 
 const { default: router } = await import('./notifications.js');
@@ -88,6 +91,42 @@ describe('following a show for its tickets', () => {
 
     expect(res.status).toBe(200);
     expect(prisma.concertFollow.deleteMany).toHaveBeenCalledWith({ where: { user_id: 'user-1', concert_id: 300 } });
+  });
+
+  it('unfollowing a held show sweeps it', async () => {
+    // Held only for its followers (THO-1273): with the last one gone, nothing
+    // else would ever come back to delete it.
+    prisma.concertFollow.findUnique.mockResolvedValue({ told_state: 'unlisted' });
+    prisma.concert.findUnique.mockResolvedValue({ bands: [], attendances: [], follows: [] });
+
+    const res = await request(app).delete('/notifications/follows/300').set(...me);
+
+    expect(res.status).toBe(200);
+    expect(prisma.concertFollow.deleteMany).toHaveBeenCalledWith({ where: { user_id: 'user-1', concert_id: 300 } });
+    expect(prisma.concert.deleteMany).toHaveBeenCalledWith({ where: { id: 300 } });
+  });
+
+  it('unfollowing a held show others are still to hear about keeps it, and one listed again too', async () => {
+    prisma.concertFollow.findUnique.mockResolvedValue({ told_state: 'unlisted' });
+    prisma.concert.findUnique.mockResolvedValue({ bands: [], attendances: [], follows: [{ told_state: 'unlisted' }] });
+    await request(app).delete('/notifications/follows/300').set(...me);
+
+    prisma.concertBandReference.findFirst.mockResolvedValue({ band: 9 });
+    await request(app).delete('/notifications/follows/300').set(...me);
+
+    expect(prisma.concert.deleteMany).not.toHaveBeenCalled();
+    expect(prisma.concertFollow.updateMany).not.toHaveBeenCalled();
+    expect(prisma.concertFollow.deleteMany).toHaveBeenLastCalledWith({ where: { user_id: 'user-1', concert_id: 300 } });
+  });
+
+  it('marks whoever followed a held show during the wait, so they are told as well', async () => {
+    prisma.concertFollow.findUnique.mockResolvedValue({ told_state: 'unlisted' });
+    prisma.concert.findUnique.mockResolvedValue({ bands: [], attendances: [], follows: [{ told_state: 'unknown' }] });
+
+    await request(app).delete('/notifications/follows/300').set(...me);
+
+    expect(prisma.concert.deleteMany).not.toHaveBeenCalled();
+    expect(prisma.concertFollow.updateMany).toHaveBeenCalledWith({ where: { concert_id: 300 }, data: { told_state: 'unlisted' } });
   });
 
   it('lists yours with where each show\'s tickets are', async () => {

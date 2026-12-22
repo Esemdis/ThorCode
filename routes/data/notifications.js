@@ -9,6 +9,7 @@ const { rateLimiter } = require("../../utils/rateLimiter");
 const { ticketState } = require("../../utils/ticketState");
 const { isTimeZone } = require("../../utils/weeklyRecap");
 const { billForConcert } = require("../../utils/concertBill");
+const { UNLISTED, settleUnlisted } = require("../../utils/unlistedShows");
 const { checkView, checkable, isPending } = require("../../utils/followCheck");
 // Through the module, so a test can stand in for the call on this copy of it.
 const pythonService = require("../../utils/pythonService");
@@ -369,11 +370,18 @@ router.delete(
     const errors = validationResult(req);
     if (!errors.isEmpty()) return res.status(400).json({ error: "Invalid concert id" });
 
+    const own = { user_id: req.user.id, concert_id: parseInt(req.params.concertId, 10) };
+
     try {
-      // Only your own row can match, so there is nothing of anyone else's to refuse.
-      await prisma.concertFollow.deleteMany({
-        where: { user_id: req.user.id, concert_id: parseInt(req.params.concertId, 10) },
+      // A show held only until its followers are told goes with the last of
+      // them; dropping the row alone would leave the show behind for good.
+      const follow = await prisma.concertFollow.findUnique({
+        where: { user_id_concert_id: own },
+        select: { told_state: true },
       });
+      if (follow?.told_state === UNLISTED) await settleUnlisted(prisma, own);
+      // Only your own row can match, so there is nothing of anyone else's to refuse.
+      await prisma.concertFollow.deleteMany({ where: own });
       res.json({ message: "Unfollowed" });
     } catch (error) {
       console.error("Error unfollowing a show:", error);
