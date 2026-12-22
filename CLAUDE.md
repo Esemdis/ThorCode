@@ -109,3 +109,52 @@ The CI drift check must pass: a schema change without a migration fails there.
   that owns that repo, gets the `cross-project` label and links the ticket that
   needs it. Title it `<repo>: …`, or `<repo> + <repo>: …` when it spans two.
   Work outside these repos (the Munin dashboards) has no project.
+
+## PR review states
+
+<!-- pr-review-states v1: the same text in every repo. Change all seven together. -->
+
+How any agent or session tells where a PR stands. It applies to scheduled
+tasks, interactive sessions and reviewers alike.
+
+An open PR carries **exactly one** `review:` label once it is ready. A draft
+with no `review:` label is still being built: leave it alone.
+
+| Label | Meaning | Draft? | Set by |
+|---|---|---|---|
+| `review:needed` | Ready, waiting for a reviewer | no | the author |
+| `review:running` | A reviewer is on it: don't review, push or merge | no | the reviewer |
+| `review:passed` | Reviewed clean on the latest commit | no | the reviewer |
+| `review:failed` | Blocking findings, or a question for the owner | yes | the reviewer |
+
+Extra labels: `ready-to-merge` (beside `review:passed`: clean, but the owner has
+to merge it), `needs-human` (three failed rounds) and `hold` (set by the owner).
+Agents never push to, review or merge a PR with `needs-human` or `hold`.
+
+1. **The review is the proof; the label is the quick view.** `review:passed`
+   counts only if every required reviewer has a review on the current head
+   commit that says `Verdict: OK`. If the label and the reviews disagree, treat
+   the PR as `review:needed`.
+2. **A push makes an earlier verdict stale.** Whoever pushes removes
+   `review:passed` or `review:failed` and sets `review:needed`, or turns the PR
+   into a draft with no `review:` label if the work continues.
+3. **Claim before you review.** Swap `review:needed` for `review:running` and
+   comment `🤖 Reviewing <head sha> since <UTC time>`, with
+   `<!-- claude-reviewing:<head sha>:<UTC time> -->` in it. A claim older than
+   3 hours, or for another commit, is dead: take over with a new claim. If you
+   stop without a verdict, put `review:needed` back. A session that reviews its
+   own draft before handing it over needs no claim.
+4. **Post each review as a PR review** (event COMMENT), not a plain comment:
+   - first line `🤖 Review (<role>, <model>)`. The role is `general` for an
+     ordinary PR. Auth, money, planner logic, untrusted input, concurrency, a
+     migration or several repos need two reviewers: `correctness` and
+     `security-tests`;
+   - each finding with file and line, marked **[blocking]** (a bug, a security
+     hole, an unmet criterion, or a quality problem with a concrete cost) or
+     **[nit]** (everything else). No other classes;
+   - `Verdict: OK`, `Verdict: CHANGES NEEDED` or `Verdict: NEEDS CLARIFICATION`
+     on its own line. Nits alone are `OK`;
+   - `<!-- claude-review:<role>:<head sha> -->`, with the full commit sha.
+5. **Label after the last reviewer is done.** All OK: `review:passed`. Otherwise
+   turn the PR into a draft and set `review:failed`. The author never sets
+   either one from their own reading of the code.
