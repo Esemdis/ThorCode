@@ -3,7 +3,19 @@ import { createRequire } from 'node:module';
 import { installFakePrisma } from '../test/routeApp.js';
 
 const prisma = installFakePrisma({
-  concertFollow: { findMany: vi.fn(), update: vi.fn(async () => ({})) },
+  concertFollow: {
+    findMany: vi.fn(), update: vi.fn(async () => ({})),
+    updateMany: vi.fn(async () => ({ count: 1 })), deleteMany: vi.fn(async () => ({ count: 1 })),
+  },
+  // What settling an unlisted show reads and writes (utils/unlistedShows.js):
+  // by default it has no bands, and this was its last follower.
+  concert: {
+    findUnique: vi.fn(async () => ({ bands: [], attendances: [], follows: [] })),
+    deleteMany: vi.fn(async () => ({ count: 1 })),
+  },
+  concertBandReference: { findFirst: vi.fn(async () => null) },
+  $queryRaw: vi.fn(async () => []),
+  $transaction: vi.fn(async (run) => run(prisma)),
   // Read for the followers being told, so the email can mark the acts on a
   // bill that they actually follow.
   wishlist: { findMany: vi.fn(async () => []) },
@@ -491,13 +503,117 @@ describe('runTicketAlerts', () => {
     expect(billJoined(['Ghost'], ['Ghost', 'Opeth'])).toEqual(['Opeth']);
   });
 
-  it('reads only shows still to come', async () => {
+  it('reads only shows still to come, and any still owed a "no longer listed"', async () => {
     prisma.concertFollow.findMany.mockResolvedValue([]);
 
     await runTicketAlerts({ now: NOW });
 
     const { where } = prisma.concertFollow.findMany.mock.calls[0][0];
-    expect(where.concert_rel.OR).toContainEqual({ concert_date: { gte: new Date('2026-10-09T00:00:00Z') } });
+    const upcoming = where.OR.find((part) => part.concert_rel);
+    expect(upcoming.concert_rel.OR).toContainEqual({ concert_date: { gte: new Date('2026-10-09T00:00:00Z') } });
+    expect(where.OR).toContainEqual({ told_state: 'unlisted' });
+  });
+
+  // A show a reconcile removed: held with no bands, its follow marked.
+  const unlistedFollowTho1273 = (over = {}, bill = ['Hollywood Undead']) =>
+    follow('unlisted', show({ on_sale: true, bands: [], ...over }), {}, bill);
+
+  it('says a removed show is no longer listed, never that it is cancelled, and offers no tickets', async () => {
+    prisma.concertFollow.findMany.mockResolvedValue([unlistedFollowTho1273()]);
+
+    const result = await runTicketAlerts({ now: NOW });
+
+    expect(result).toMatchObject({ alerted: 1, failed: 0, quietFailed: 0, writeFailed: 0 });
+    expect(received).toHaveLength(1);
+    expect(received[0].embeds[0].title).toBe('No longer listed: Hollywood Undead: EU/UK 2027');
+    expect(received[0].embeds[0].fields[0].value).toContain('**No longer listed**');
+    expect(received[0].embeds[0].fields[0].value).not.toContain('🎟');
+    const [{ items }] = mail.sendTicketAlertEmail.mock.calls[0];
+    expect(items).toEqual([expect.objectContaining({
+      title: 'Hollywood Undead: EU/UK 2027', alert: 'No longer listed', tickets: null,
+    })]);
+    // A listing that went missing does not say why.
+    const html = mail.buildTicketAlertHtml(items);
+    expect(html).toContain('No longer listed');
+    expect(html).not.toContain('Tickets on');
+    expect(html + JSON.stringify(received)).not.toMatch(/cancel/i);
+    // Told, so the follow goes, and with the last one the show.
+    expect(prisma.concertFollow.deleteMany).toHaveBeenCalledWith({ where: { user_id: 'me', concert_id: 300 } });
+    expect(prisma.concert.deleteMany).toHaveBeenCalledWith({ where: { id: 300 } });
+    expect(prisma.concertFollow.update).not.toHaveBeenCalled();
+  });
+
+  it('leaves an unlisted show owed when neither channel took it', async () => {
+    answer = () => 503;
+    mail.sendTicketAlertEmail.mockRejectedValue(new Error('Email service error'));
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    prisma.concertFollow.findMany.mockResolvedValue([unlistedFollowTho1273()]);
+
+    const result = await runTicketAlerts({ now: NOW });
+
+    expect(result).toMatchObject({ alerted: 0, failed: 1 });
+    expect(received[0].embeds[0].title).toMatch(/^No longer listed/);
+    expect(prisma.concertFollow.update).not.toHaveBeenCalled();
+    expect(prisma.concertFollow.deleteMany).not.toHaveBeenCalled();
+    expect(prisma.concert.deleteMany).not.toHaveBeenCalled();
+  });
+
+  it('counts a told unlisted show that could not be settled, so it is not lost quietly', async () => {
+    prisma.concertFollow.findMany.mockResolvedValue([unlistedFollowTho1273()]);
+    prisma.$transaction.mockRejectedValueOnce(new Error('Transaction timed out'));
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+
+    expect(await runTicketAlerts({ now: NOW })).toMatchObject({ alerted: 1, writeFailed: 1 });
+  });
+
+  it('names a nameless show by the bill its follower knew', async () => {
+    // Its band links went with the listing, so the row itself no longer says.
+    prisma.concertFollow.findMany.mockResolvedValue([
+      unlistedFollowTho1273({ name: null }, ['Ghost', 'Opeth', 'Uncle Acid', 'Clutch']),
+      unlistedFollowTho1273({ id: 301, name: null }, null),
+    ]);
+
+    await runTicketAlerts({ now: NOW });
+
+    expect(mail.sendTicketAlertEmail.mock.calls[0][0].items.map((item) => item.headline))
+      .toEqual(['No longer listed: Ghost, Opeth, Uncle Acid', 'No longer listed: Fållan']);
+  });
+
+  it('settles an unlisted show without a message once its day has passed', async () => {
+    prisma.concertFollow.findMany.mockResolvedValue([
+      unlistedFollowTho1273({ concert_date: new Date('2026-10-08T18:00:00Z') }),
+    ]);
+
+    const result = await runTicketAlerts({ now: NOW });
+
+    expect(result).toMatchObject({ alerted: 0, failed: 0, quietFailed: 0 });
+    expect(received).toHaveLength(0);
+    expect(mail.sendTicketAlertEmail).not.toHaveBeenCalled();
+    expect(prisma.concertFollow.deleteMany).toHaveBeenCalledWith({ where: { user_id: 'me', concert_id: 300 } });
+    expect(prisma.concert.deleteMany).toHaveBeenCalledWith({ where: { id: 300 } });
+  });
+
+  it('takes the mark off a show listed again, without calling it newly on sale', async () => {
+    prisma.concertFollow.findMany.mockResolvedValue([
+      follow('unlisted', show({ on_sale: true, metadata: JSON.stringify(['Ghost']) }), {}, ['Hollywood Undead']),
+    ]);
+
+    await runTicketAlerts({ now: NOW });
+
+    expect(received).toHaveLength(0);
+    expect(mail.sendTicketAlertEmail).not.toHaveBeenCalled();
+    // Not the bill: Ghost joined while it was held, which the next run tells.
+    expect(updates()).toEqual([{ told_state: 'on_sale' }]);
+    expect(prisma.concertFollow.deleteMany).not.toHaveBeenCalled();
+  });
+
+  it('writes a told state only over the one it read, so a show removed mid-send stays marked', async () => {
+    prisma.concertFollow.findMany.mockResolvedValue([follow('on_sale', show({ sold_out: true }))]);
+
+    await runTicketAlerts({ now: NOW });
+
+    expect(prisma.concertFollow.update.mock.calls[0][0].where)
+      .toEqual({ user_id_concert_id: { user_id: 'me', concert_id: 300 }, told_state: 'on_sale' });
   });
 
   it('sends the follower their own wishlist, for the email to mark the bill with', async () => {

@@ -1,7 +1,7 @@
 /**
  * Telling the people who follow a show what it is doing: the morning its
  * tickets go on sale, when they are on sale, when they sell out, if they come
- * back, and which acts have joined its bill.
+ * back, which acts have joined its bill, and when it is no longer listed.
  *
  * The bill is here rather than in the scrape digest (routes/data/wishlists/
  * notify.js) because that digest is about acts — it reaches you because an act
@@ -15,6 +15,11 @@
  * with what each follower was last told is an outbox for free: an alert that
  * failed to send leaves told_state and lineup_told where they were, and the
  * next run sends it.
+ *
+ * A show a reconcile removed is the one whose row would be gone. It is held,
+ * its follows marked UNLISTED, until each follower has been told here
+ * (utils/unlistedShows.js). "No longer listed" and never "cancelled": a listing
+ * that went missing does not say why.
  */
 const axios = require("axios");
 const prisma = require("../prisma/client");
@@ -27,6 +32,7 @@ const { ticketState, saleDay, saleHasTime } = require("./ticketState");
 const { billForConcert } = require("./concertBill");
 const { canonicalBandName } = require("./lineupNames");
 const { safeHref } = require("./html");
+const { UNLISTED, settleUnlisted } = require("./unlistedShows");
 
 // Long enough to have the page open and be signed in when the sale opens.
 const REMIND_BEFORE_MIN = 10;
@@ -59,6 +65,7 @@ const ALERTS = {
   back: "Tickets are back on sale",
   on_sale: "On sale now",
   sale_today: "On sale today",
+  unlisted: "No longer listed",
 };
 
 // What a reminder says. A time we were given is worth naming; one we assumed
@@ -176,6 +183,13 @@ const showTitle = (concert) => concert.name
   || (concert.bands ?? []).map((b) => b.band_rel.name).join(", ")
   || concert.venue;
 
+// A removed show has lost its band links, so one with no name of its own is
+// named by the bill this follower last knew. Three names place it; a
+// festival's forty would not fit a subject line.
+const unlistedTitle = (concert, told) => concert.name
+  || (told ?? []).slice(0, 3).join(", ")
+  || concert.venue;
+
 // What the listing a show was scraped from is called, for the link's words.
 const SOURCE_NAMES = { songkick: "Songkick", bandsintown: "Bandsintown" };
 
@@ -212,7 +226,7 @@ function mentionFor(settings) {
 async function postToDiscord(webhook, alerts, settings) {
   const embeds = buildDiscordEmbeds({
     title: alerts.length === 1 ? alerts[0].headline : "News about shows you follow",
-    concerts: alerts.map(({ concert, label }) => ({ ...concert, note: label, tickets: ticketLink(concert) })),
+    concerts: alerts.map(({ concert, label, tickets }) => ({ ...concert, note: label, tickets })),
   });
   const content = mentionFor(settings);
   for (const [i, embed] of embeds.entries()) {
@@ -221,7 +235,25 @@ async function postToDiscord(webhook, alerts, settings) {
 }
 
 /**
- * One pass over every follow of a show still to come.
+ * Save what a follower has now been told. `next` null means there is nothing
+ * left to tell them: the show is unlisted, and the follow goes.
+ *
+ * Only while told_state is still what this run read. A reconcile can remove the
+ * show while the messages are going out, and writing "sold_out" over its
+ * UNLISTED mark would lose that news and strand the held show.
+ */
+async function saveTold({ follow, next, onlyIf }) {
+  const { user_id, concert_id, told_state } = follow;
+  if (next === null) return settleUnlisted(prisma, { user_id, concert_id });
+  return prisma.concertFollow.update({
+    where: { user_id_concert_id: { user_id, concert_id }, told_state, ...onlyIf },
+    data: next,
+  });
+}
+
+/**
+ * One pass over every follow of a show still to come, or of one a reconcile
+ * removed.
  *
  * @param {{now?: Date}} [options]
  * @returns {Promise<{follows: number, alerted: number, failed: number, quietFailed: number, writeFailed: number}>}
@@ -234,7 +266,13 @@ async function runTicketAlerts({ now = new Date() } = {}) {
   startOfToday.setUTCHours(0, 0, 0, 0);
 
   const follows = await prisma.concertFollow.findMany({
-    where: { concert_rel: { OR: [{ concert_date: null }, { concert_date: { gte: startOfToday } }] } },
+    where: {
+      OR: [
+        { concert_rel: { OR: [{ concert_date: null }, { concert_date: { gte: startOfToday } }] } },
+        // Whatever its date, so one whose day passed untold is still cleared up.
+        { told_state: UNLISTED },
+      ],
+    },
     select: {
       user_id: true,
       concert_id: true,
@@ -256,9 +294,33 @@ async function runTicketAlerts({ now = new Date() } = {}) {
 
   const byUser = new Map();
   const quietMoves = [];
+  const queueNews = (follow, alerts, next) => {
+    if (!byUser.has(follow.user_id)) byUser.set(follow.user_id, { user: follow.user_rel, alerts: [], writes: [] });
+    const entry = byUser.get(follow.user_id);
+    entry.alerts.push(...alerts);
+    entry.writes.push({ follow, next });
+  };
   for (const follow of follows) {
     const concert = follow.concert_rel;
     const state = ticketState(concert, now);
+
+    // Ahead of the ticket and bill news: measured from UNLISTED, a show that is
+    // on sale would read as one that has just gone on sale.
+    if (follow.told_state === UNLISTED) {
+      if (concert.bands.length > 0) {
+        // Listed again before anyone was told. The bill is left as they knew
+        // it, so an act that joined meanwhile is still news next run.
+        quietMoves.push({ follow, next: { told_state: state }, onlyIf: { concert_rel: { bands: { some: {} } } } });
+      } else if (concert.concert_date && concert.concert_date < startOfToday) {
+        quietMoves.push({ follow, next: null });
+      } else {
+        const title = unlistedTitle(concert, billTold(follow.lineup_told));
+        // No ticket link: there is nothing to buy at a listing that has gone.
+        queueNews(follow, [{ concert, title, label: ALERTS.unlisted, headline: `${ALERTS.unlisted}: ${title}`, tickets: null }], null);
+      }
+      continue;
+    }
+
     const zone = zoneOf(follow.user_rel.settings);
     const sale = saleInstant(concert, zone);
     const kind = alertFor(follow, state, { sale, now });
@@ -277,9 +339,11 @@ async function runTicketAlerts({ now = new Date() } = {}) {
     // A show can have news of both kinds in one pass — a sell-out and an act
     // joining — and each is its own line in the message.
     const alerts = [];
+    const title = showTitle(concert);
+    const tickets = ticketLink(concert);
     if (kind) {
       const label = labelFor(kind, sale, zone);
-      alerts.push({ concert, label, headline: `${label}: ${showTitle(concert)}` });
+      alerts.push({ concert, title, label, headline: `${label}: ${title}`, tickets });
     }
     if (joined.length > 0) {
       // The acts are named in the line itself, so the headline of a message
@@ -290,8 +354,10 @@ async function runTicketAlerts({ now = new Date() } = {}) {
       // are news are not read off the same list as the forty that are not.
       alerts.push({
         concert,
+        title,
         label: billLabel(joined),
-        headline: `${ALERTS.lineup}: ${showTitle(concert)}`,
+        headline: `${ALERTS.lineup}: ${title}`,
+        tickets,
         acts: { joined, bill },
       });
     }
@@ -305,10 +371,7 @@ async function runTicketAlerts({ now = new Date() } = {}) {
     // Written once this follower has been told, and not before, so nothing
     // that failed to send is forgotten.
     const next = { told_state: state, ...moved, ...(kind === "sale_today" && { reminded_at: now }) };
-    if (!byUser.has(follow.user_id)) byUser.set(follow.user_id, { user: follow.user_rel, alerts: [], writes: [] });
-    const entry = byUser.get(follow.user_id);
-    entry.alerts.push(...alerts);
-    entry.writes.push({ follow, next });
+    queueNews(follow, alerts, next);
   }
 
   // One follow that will not save (a row deleted under us, a dropped
@@ -316,12 +379,10 @@ async function runTicketAlerts({ now = new Date() } = {}) {
   // A quiet move that is not saved is only measured again from the old state
   // next run, so log it, count it and go on to the follows with news.
   let quietFailed = 0;
-  for (const { follow, next } of quietMoves) {
+  for (const move of quietMoves) {
+    const { follow } = move;
     try {
-      await prisma.concertFollow.update({
-        where: { user_id_concert_id: { user_id: follow.user_id, concert_id: follow.concert_id } },
-        data: next,
-      });
+      await saveTold(move);
     } catch (err) {
       quietFailed++;
       console.error(`[ticketAlerts] Could not save quiet move for ${follow.user_id}/${follow.concert_id}:`, err.message);
@@ -367,8 +428,8 @@ async function runTicketAlerts({ now = new Date() } = {}) {
       try {
         await mail.sendTicketAlertEmail({
           to: user.email,
-          items: alerts.map(({ concert, label, headline, acts }) => ({
-            title: showTitle(concert),
+          items: alerts.map(({ concert, title, label, headline, acts, tickets }) => ({
+            title,
             alert: label,
             headline,
             // Set apart in the email: what joined the bill, and the bill it
@@ -383,7 +444,7 @@ async function runTicketAlerts({ now = new Date() } = {}) {
             // The link to go and buy by, spelled out: the title above is a
             // link too, but an alert that tickets are open wants one that
             // says so.
-            tickets: ticketLink(concert),
+            tickets,
           })),
         });
         delivered = true;
@@ -400,12 +461,10 @@ async function runTicketAlerts({ now = new Date() } = {}) {
     // The alert has already gone out, so a save that fails here must not stop
     // the run: that follow is alerted again next run, which beats dropping
     // every user after it (and this user's later follows) unsaved.
-    for (const { follow, next } of writes) {
+    for (const write of writes) {
+      const { follow } = write;
       try {
-        await prisma.concertFollow.update({
-          where: { user_id_concert_id: { user_id: follow.user_id, concert_id: follow.concert_id } },
-          data: next,
-        });
+        await saveTold(write);
       } catch (err) {
         writeFailed++;
         console.error(`[ticketAlerts] Could not save told state for ${follow.user_id}/${follow.concert_id}:`, err.message);

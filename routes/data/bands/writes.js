@@ -22,6 +22,7 @@ const bandSourceUrls = require('../../../utils/bandSourceUrls');
 const { isMbid } = require('../../../utils/setlistFm');
 const { detachAttendances, withDetach, sweepableConcertIds } = require('../../../utils/mediaDetach');
 const { shouldRefuseReconcile } = require('../../../utils/reconcileGuard');
+const { holdFollowedShows } = require('../../../utils/unlistedShows');
 const auth = require('../../../auth/verifyJWT');
 const roleCheck = require('../../../middlewares/roleCheck');
 const { rateLimiter } = require('../../../utils/rateLimiter');
@@ -133,7 +134,8 @@ router.post(
 // fresh data, unlinks this band from it (rather than deleting outright) and returns
 // the other participating bands for re-sync. Those bands' own reconcile pass decides
 // whether the concert is legitimate for them; if no bands remain it becomes an orphan
-// and is deleted. Refuses (removes nothing, answers skipped) when that would be
+// and is deleted, or, when someone follows it, held until the alert job has told them
+// it is no longer listed (utils/unlistedShows.js). Refuses (removes nothing, answers skipped) when that would be
 // more than half of three or more future concerts: see utils/reconcileGuard.js.
 router.post(
   '/bands/:bandId/reconcile',
@@ -226,9 +228,9 @@ router.post(
 
     // Like the empty list above, a list that would remove most of the schedule
     // is more likely a partial scrape (one page of thirty) than a tour that
-    // collapsed. Acting on it deletes orphans with their follows and their
-    // wishlist-notified records, and the next full sync recreates them under
-    // new ids and notifies every follower again. Keeping a stale show costs
+    // collapsed. Acting on it deletes orphans with their wishlist-notified
+    // records, tells the followers of the rest that they are no longer listed,
+    // and the next full sync recreates them under new ids as if they were new. Keeping a stale show costs
     // far less than that. Measured against dbConcerts, support slots included.
     if (shouldRefuseReconcile(staleIds.length, dbConcerts.length)) {
       console.warn(`[reconcile] Band ${bandId}: refused, ${staleIds.length} of ${dbConcerts.length} future concert(s) would be removed`);
@@ -254,7 +256,10 @@ router.post(
       // here too rather than resting on that filter, because a show marked
       // Going can have photographs uploaded to it just as easily.
       const orphanIds = await sweepableConcertIds(tx, staleIds);
-      if (orphanIds.length > 0) {
+      // The follows cascade with the concert, so one somebody follows stays
+      // until they have been told (THO-1273).
+      const deleteIds = await holdFollowedShows(tx, orphanIds);
+      if (deleteIds.length > 0) {
         // Detach before the attendance rows go, or the restricting foreign key
         // fails the whole transaction. See utils/mediaDetach.js for why the
         // key restricts rather than cascades. Passed tx, not prisma: a
@@ -263,18 +268,18 @@ router.post(
         //
         // detachAttendances takes ATTENDANCE ids, not concert ids.
         // ConcertAttendance and Concert both use autoincrement ints in the
-        // same database, so the ranges overlap: passing orphanIds straight
+        // same database, so the ranges overlap: passing deleteIds straight
         // through either detaches nothing (and the Restrict key then rolls
         // this whole transaction back on every orphan that has real
         // attendance) or, on a collision, renames an unrelated user's show
         // folder into _detached and deletes their media rows.
         const doomed = await tx.concertAttendance.findMany({
-          where: { concert_id: { in: orphanIds } },
+          where: { concert_id: { in: deleteIds } },
           select: { id: true },
         });
         await detachAttendances(tx, doomed.map((a) => a.id), { moved, removedShas });
-        await tx.concertAttendance.deleteMany({ where: { concert_id: { in: orphanIds } } });
-        await tx.concert.deleteMany({ where: { id: { in: orphanIds } } });
+        await tx.concertAttendance.deleteMany({ where: { concert_id: { in: deleteIds } } });
+        await tx.concert.deleteMany({ where: { id: { in: deleteIds } } });
       }
     }, { timeout: 30000 });
 

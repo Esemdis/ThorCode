@@ -22,6 +22,8 @@ const prisma = installFakePrisma({
   concertBandReference: { findMany: vi.fn(), deleteMany: vi.fn(), createMany: vi.fn() },
   concertAttendance: { findMany: vi.fn(), deleteMany: vi.fn() },
   concertMedia: { findMany: vi.fn(), deleteMany: vi.fn() },
+  // Nobody follows anything unless a test says so.
+  concertFollow: { findMany: vi.fn(async () => []), updateMany: vi.fn(async () => ({ count: 0 })) },
   // /bands answers with raw SQL rather than the query builder.
   $queryRaw: vi.fn(async () => []),
   // /bulk's per-concert savepoints. Recorded as the statement text, so a test
@@ -1590,6 +1592,33 @@ describe('POST /bands/:bandId/reconcile', () => {
       where: { attendance_id: { in: [950] } },
       select: { rel_path: true, sha256: true },
     });
+  });
+
+  it('holds a followed show back from the delete and marks its follows', async () => {
+    prisma.concert.findMany.mockReset();
+    prisma.concert.findMany
+      .mockResolvedValueOnce([staleDbConcert, { ...staleDbConcert, id: 801 }])
+      .mockResolvedValueOnce([{ id: 800 }, { id: 801 }]);
+    prisma.concertFollow.findMany.mockResolvedValue([{ concert_id: 800 }, { concert_id: 800 }]);
+
+    const res = await request(app)
+      .post('/bands/5/reconcile')
+      .set(...authHeader({ role: 'SYSTEM' }))
+      .send({ upcoming: [{ concert_date: '2005-01-01', venue: 'Somewhere Else', city: 'Elsewhere' }] });
+
+    expect(res.status).toBe(200);
+    // Both count as removed, as far as the caller is concerned.
+    expect(res.body.stale_removed).toBe(2);
+    expect(prisma.concert.deleteMany).toHaveBeenCalledWith({ where: { id: { in: [801] } } });
+    expect(prisma.concertFollow.updateMany).toHaveBeenCalledWith({
+      where: { concert_id: { in: [800] } }, data: { told_state: 'unlisted' },
+    });
+    // The rows are locked before the follows are read, or a follow committed in
+    // between goes with the cascade.
+    const [lock] = prisma.$queryRaw.mock.calls[0];
+    expect(lock.sql).toMatch(/FOR UPDATE/);
+    expect(prisma.$queryRaw.mock.invocationCallOrder[0])
+      .toBeLessThan(prisma.concertFollow.findMany.mock.invocationCallOrder[0]);
   });
 });
 
