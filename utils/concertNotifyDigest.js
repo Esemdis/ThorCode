@@ -11,6 +11,15 @@ const { matchesByUser, followedBandsByUser, followedTiersByUser } = require("./n
 // the acts that just joined are joining.
 const { billForConcert } = require("./concertBill");
 
+// How far behind the clock a run stops reading (THO-1275). A link is stamped
+// when it is written, not when its transaction commits, and POST /bulk may hold
+// one open for 60 s. Read up to the clock itself, a show still being saved was
+// not visible to this run and was stamped too early for the next, so nobody was
+// ever told. Two minutes back, every row has either committed or rolled back.
+// Keep this above the longest transaction that writes links: the timeout in
+// routes/data/bands/ingest.js.
+const SETTLE_MS = 2 * 60 * 1000;
+
 // Scans the acts put on a bill since the last run, matches them against all
 // NotificationSubscription rows, and sends one digest email per affected user.
 //
@@ -18,8 +27,10 @@ const { billForConcert } = require("./concertBill");
 // months, and reading rows by created_at told a watcher about the first act
 // and never the rest. A new show's acts are all put on its bill as it is
 // created, so one rule covers both.
-async function runNotificationDigest() {
-  const now = new Date();
+//
+// `now` is a parameter so a test can set the clock; cron passes nothing.
+async function runNotificationDigest({ now = new Date() } = {}) {
+  const until = new Date(now.getTime() - SETTLE_MS);
 
   // Oldest row first, so every process reads the same cursor even if a race
   // on an empty table ever left two.
@@ -27,21 +38,33 @@ async function runNotificationDigest() {
   if (!run) run = await prisma.notificationDigestRun.create({ data: { last_run_at: new Date(0) } });
   const since = run.last_run_at;
 
-  // Claim the window before reading or sending anything (THO-974). dev and prd
-  // share one database, and a workstation running this job at 09:00 beside the
+  // Nothing has settled since the last run: two runs close together, a clock
+  // set back, or a cursor from before SETTLE_MS, which held the run's own time.
+  // Claiming here would move the cursor back and send that stretch twice.
+  if (until <= since) return { sent: 0, concerts: 0, failed: 0 };
+
+  // Claim the window just before the first mail (THO-974). dev and prd share
+  // one database, and a workstation running this job at 09:00 beside the
   // container meant both read the same cursor and both sent the same digest.
   // The write only lands if the cursor still says what this run read, so of
-  // two runs exactly one gets count 1 and the other stops here. A crash after
-  // the claim loses this window's digests rather than sending them twice: the
-  // same trade the partial-failure rule below already makes.
-  const claim = await prisma.notificationDigestRun.updateMany({
-    where: { id: run.id, last_run_at: since },
-    data: { last_run_at: now },
-  });
-  if (claim.count === 0) {
+  // two runs exactly one gets count 1 and the other stops there.
+  //
+  // Every read, and building every email, comes before it (THO-1275). Claiming
+  // first meant one database error lost the window: the cursor had moved and
+  // nobody had been mailed. Handing it back on an error is no substitute, since
+  // a database that failed the read would likely fail that write too. A crash
+  // after the claim still loses this window's digests rather than sending them
+  // twice: the same trade the partial-failure rule below makes.
+  const claimWindow = async () => {
+    const claim = await prisma.notificationDigestRun.updateMany({
+      where: { id: run.id, last_run_at: since },
+      data: { last_run_at: until },
+    });
+    if (claim.count > 0) return true;
     console.log(`[notifyDigest] The window from ${since.toISOString()} was already taken by another run; sending nothing.`);
-    return { sent: 0, concerts: 0, failed: 0, skipped: true };
-  }
+    return false;
+  };
+  const skipped = { sent: 0, concerts: 0, failed: 0, skipped: true };
 
   // Created in the window is not the same as announced in it: a show imported
   // from setlist.fm history is created today with a date years back, and it
@@ -52,7 +75,7 @@ async function runNotificationDigest() {
 
   const links = await prisma.concertBandReference.findMany({
     where: {
-      created_at: { gt: since, lte: now },
+      created_at: { gt: since, lte: until },
       concert_rel: {
         OR: [{ concert_date: null }, { concert_date: { gte: startOfToday } }],
       },
@@ -90,8 +113,10 @@ async function runNotificationDigest() {
   }
   const concerts = [...byConcert.values()];
 
-  // Nothing new: the claim has already moved the window on.
-  if (concerts.length === 0) return { sent: 0, concerts: 0 };
+  // Nothing new: move the window on, so the next run need not read it again.
+  if (concerts.length === 0) {
+    return (await claimWindow()) ? { sent: 0, concerts: 0, failed: 0 } : skipped;
+  }
 
   const subscriptions = await prisma.notificationSubscription.findMany({
     include: { user_rel: { select: { id: true, email: true } } },
@@ -117,8 +142,9 @@ async function runNotificationDigest() {
   // email path silently kept the old wildcard.
   const byUser = matchesByUser(concerts, subscriptions, followed);
 
-  let sent = 0;
-  let attempted = 0;
+  // Every email before any is sent, so one that cannot be built costs nobody
+  // theirs.
+  const digests = [];
   for (const [userId, { email, concerts: matched }] of byUser) {
     if (!email || matched.length === 0) continue;
     const mine = followed.get(userId);
@@ -142,7 +168,16 @@ async function runNotificationDigest() {
       date: c.concert_date,
       url: c.url,
     }));
-    attempted++;
+    digests.push({ userId, email, items });
+  }
+
+  // From here on only the sends, each with its own catch: anything that threw
+  // between the claim and the last mail would lose the window.
+  if (!(await claimWindow())) return skipped;
+
+  const attempted = digests.length;
+  let sent = 0;
+  for (const { userId, email, items } of digests) {
     try {
       await mail.sendDigestEmail({ to: email, items });
       sent++;
@@ -158,10 +193,16 @@ async function runNotificationDigest() {
   // undone. A partial failure keeps the claim and moves on: those that did
   // send must not be sent again, and there is no record of who is owed what.
   if (attempted > 0 && sent === 0) {
-    await prisma.notificationDigestRun.updateMany({
-      where: { id: run.id, last_run_at: now },
-      data: { last_run_at: since },
-    });
+    try {
+      await prisma.notificationDigestRun.updateMany({
+        where: { id: run.id, last_run_at: until },
+        data: { last_run_at: since },
+      });
+    } catch (err) {
+      // The window is lost unless someone sets the cursor by hand, so say to what.
+      console.error(`[notifyDigest] No digest could be sent (${attempted} tried), and the window from ${since.toISOString()} could not be given back.`);
+      throw err;
+    }
     console.error(`[notifyDigest] No digest could be sent (${attempted} tried); keeping the window from ${since.toISOString()} for the next run.`);
     return { sent, concerts: concerts.length, failed: attempted };
   }

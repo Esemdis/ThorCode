@@ -84,23 +84,48 @@ describe('runNotificationDigest', () => {
 
     expect(result).toEqual({ sent: 0, concerts: 0, failed: 0, skipped: true });
     expect(send).not.toHaveBeenCalled();
-    expect(prisma.concertBandReference.findMany).not.toHaveBeenCalled();
+    expect(prisma.notificationDigestRun.updateMany).toHaveBeenCalledTimes(1);
     expect(prisma.notificationDigestRun.update).not.toHaveBeenCalled();
     expect(log).toHaveBeenCalledWith(expect.stringContaining('already taken'));
   });
 
-  it('claims the window from the cursor it read, before reading or sending anything', async () => {
+  it('claims the window after reading and before the first mail', async () => {
+    // After reading, so an error there leaves the cursor alone (THO-1275).
+    // Before the first mail, so a second process cannot send it too (THO-974).
     const order = [];
     prisma.notificationDigestRun.updateMany.mockImplementation(async () => { order.push('claim'); return { count: 1 }; });
     prisma.concertBandReference.findMany.mockImplementation(async () => { order.push('read'); return [linked(concert(100))]; });
     vi.spyOn(mail, 'sendDigestEmail').mockImplementation(async () => { order.push('send'); return { data: { id: 'a' } }; });
 
-    await runNotificationDigest();
+    await runNotificationDigest({ now: new Date('2026-09-26T09:00:00Z') });
 
-    expect(order).toEqual(['claim', 'read', 'send', 'send']);
+    expect(order).toEqual(['read', 'claim', 'send', 'send']);
     const { where, data } = prisma.notificationDigestRun.updateMany.mock.calls[0][0];
     expect(where).toEqual({ id: 1, last_run_at: new Date('2026-09-25T08:00:00Z') });
-    expect(data.last_run_at).toBeInstanceOf(Date);
+    // As far as it read, not the time it ran: the last two minutes may still
+    // hold rows that have not committed.
+    expect(data.last_run_at).toEqual(new Date('2026-09-26T08:58:00Z'));
+    expect(prisma.concertBandReference.findMany.mock.calls[0][0].where.created_at.lte).toEqual(data.last_run_at);
+  });
+
+  it('skips when another run took a window that held nothing new', async () => {
+    prisma.concertBandReference.findMany.mockResolvedValue([]);
+    prisma.notificationDigestRun.updateMany.mockResolvedValue({ count: 0 });
+    vi.spyOn(console, 'log').mockImplementation(() => {});
+
+    expect(await runNotificationDigest()).toEqual({ sent: 0, concerts: 0, failed: 0, skipped: true });
+  });
+
+  it('says which window was lost when it cannot be given back', async () => {
+    vi.spyOn(mail, 'sendDigestEmail').mockRejectedValue(new Error('Email service error: invalid key'));
+    prisma.notificationDigestRun.updateMany
+      .mockResolvedValueOnce({ count: 1 })
+      .mockRejectedValueOnce(new Error('database gone'));
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+
+    await expect(runNotificationDigest()).rejects.toThrow('database gone');
+
+    expect(error).toHaveBeenCalledWith(expect.stringContaining('2026-09-25T08:00:00.000Z could not be given back'));
   });
 
   it('moves the window with the claim alone when nothing is new', async () => {
@@ -230,6 +255,111 @@ describe('runNotificationDigest', () => {
     await runNotificationDigest();
 
     expect(send.mock.calls[0][0].items[0].newBandNames).toBeNull();
+  });
+});
+
+// Several runs over one cursor, which a fixed mock answer cannot show: the
+// cursor moves only when the updateMany's where still matches it, and a link is
+// read only inside the asked-for window and once its transaction is `visible`.
+function digestLedger({ cursor, links }) {
+  const ledger = { cursor: new Date(cursor), links, mailed: [] };
+  prisma.notificationDigestRun.findFirst.mockImplementation(async () => ({ id: 1, last_run_at: ledger.cursor }));
+  prisma.notificationDigestRun.updateMany.mockImplementation(async ({ where, data }) => {
+    if (where.id !== 1 || where.last_run_at.getTime() !== ledger.cursor.getTime()) return { count: 0 };
+    ledger.cursor = data.last_run_at;
+    return { count: 1 };
+  });
+  prisma.concertBandReference.findMany.mockImplementation(async ({ where: { created_at: { gt, lte } } }) => ledger.links
+    .filter(({ visible = true, created_at }) => visible && created_at > gt && created_at <= lte)
+    .map(({ show }) => linked(show)));
+  prisma.notificationSubscription.findMany.mockResolvedValue([subscriber(1)]);
+  vi.spyOn(mail, 'sendDigestEmail').mockImplementation(async ({ to }) => { ledger.mailed.push(to); return { data: { id: 'a' } }; });
+  return ledger;
+}
+
+describe('the window over several runs (THO-1275)', () => {
+  const DAY_1 = new Date('2026-09-26T09:00:00Z');
+  const DAY_2 = new Date('2026-09-27T09:00:00Z');
+  const DAY_3 = new Date('2026-09-28T09:00:00Z');
+  const CURSOR = '2026-09-25T09:00:00Z';
+  const savedAt = (at, over = {}) => ({ created_at: new Date(at), show: concert(100, { created_at: new Date(at) }), ...over });
+
+  it('sends the shows on the next run when reading them failed', async () => {
+    const ledger = digestLedger({ cursor: CURSOR, links: [savedAt('2026-09-26T08:07:00Z')] });
+    prisma.concertBandReference.findMany.mockRejectedValueOnce(new Error('connection reset'));
+
+    // Rejects, so cron still logs it.
+    await expect(runNotificationDigest({ now: DAY_1 })).rejects.toThrow('connection reset');
+    expect(ledger.mailed).toEqual([]);
+
+    expect(await runNotificationDigest({ now: DAY_2 })).toMatchObject({ sent: 1, concerts: 1 });
+    expect(await runNotificationDigest({ now: DAY_3 })).toMatchObject({ sent: 0, concerts: 0 });
+    expect(ledger.mailed).toEqual(['u1@example.test']);
+  });
+
+  it.each([
+    ['subscriptions', () => prisma.notificationSubscription.findMany],
+    ['wishlists', () => prisma.wishlist.findMany],
+  ])('keeps the window when the %s cannot be read', async (_what, read) => {
+    const ledger = digestLedger({ cursor: CURSOR, links: [savedAt('2026-09-26T08:07:00Z')] });
+    read().mockRejectedValueOnce(new Error('connection reset'));
+
+    await expect(runNotificationDigest({ now: DAY_1 })).rejects.toThrow('connection reset');
+
+    expect(ledger.cursor).toEqual(new Date(CURSOR));
+    expect(ledger.mailed).toEqual([]);
+  });
+
+  it('keeps the window when an email cannot be built', async () => {
+    const link = savedAt('2026-09-26T08:07:00Z');
+    // A bill with a missing Band row, standing in for any row the builder trips on.
+    link.show.bands = [{ band_rel: OPETH }, { band_rel: null }];
+    const ledger = digestLedger({ cursor: CURSOR, links: [link] });
+
+    await expect(runNotificationDigest({ now: DAY_1 })).rejects.toThrow();
+
+    expect(ledger.cursor).toEqual(new Date(CURSOR));
+    expect(ledger.mailed).toEqual([]);
+  });
+
+  it('sends a show committed after the run that its timestamp falls before, once', async () => {
+    // Stamped 30 s before the run by a /bulk still open while it ran.
+    const late = savedAt('2026-09-26T08:59:30Z', { visible: false });
+    const ledger = digestLedger({ cursor: CURSOR, links: [late] });
+    const mailsAfter = [];
+
+    await runNotificationDigest({ now: DAY_1 });
+    mailsAfter.push(ledger.mailed.length);
+    late.visible = true;
+    await runNotificationDigest({ now: DAY_2 });
+    mailsAfter.push(ledger.mailed.length);
+    await runNotificationDigest({ now: DAY_3 });
+    mailsAfter.push(ledger.mailed.length);
+
+    expect(mailsAfter).toEqual([0, 1, 1]);
+  });
+
+  it('never moves the cursor back when it is already past the settled time', async () => {
+    // The first run after the deploy, if it comes soon: the old code left the
+    // cursor at the run's own time. Moving it back would send that stretch again.
+    const ledger = digestLedger({ cursor: '2026-09-26T08:59:00Z', links: [savedAt('2026-09-26T08:58:30Z')] });
+
+    expect(await runNotificationDigest({ now: DAY_1 })).toEqual({ sent: 0, concerts: 0, failed: 0 });
+
+    expect(ledger.cursor).toEqual(new Date('2026-09-26T08:59:00Z'));
+    expect(prisma.notificationDigestRun.updateMany).not.toHaveBeenCalled();
+    expect(ledger.mailed).toEqual([]);
+  });
+
+  it('sends one digest when two runs read the same cursor', async () => {
+    const ledger = digestLedger({ cursor: CURSOR, links: [savedAt('2026-09-26T08:07:00Z')] });
+    vi.spyOn(console, 'log').mockImplementation(() => {});
+
+    const results = await Promise.all([runNotificationDigest({ now: DAY_1 }), runNotificationDigest({ now: DAY_1 })]);
+
+    expect(ledger.mailed).toEqual(['u1@example.test']);
+    expect(results.filter((r) => r.skipped)).toEqual([{ sent: 0, concerts: 0, failed: 0, skipped: true }]);
+    expect(results.filter((r) => !r.skipped)).toEqual([{ sent: 1, concerts: 1, failed: 0 }]);
   });
 });
 
