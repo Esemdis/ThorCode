@@ -513,6 +513,7 @@ router.post(
             errors,
           },
         };
+        // The email digest's SETTLE_MS (utils/concertNotifyDigest.js) must stay above this.
       }, { timeout: 60000 });
 
       res.status(200).json(result);
