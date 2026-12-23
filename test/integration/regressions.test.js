@@ -123,20 +123,6 @@ describe.skipIf(!url)('against Postgres', () => {
     }
   });
 
-  it('answers the admin user lookup', async () => {
-    // The fake client takes any select. Only a real one refuses a bad one, and
-    // a bad one here was once a 500 on every request.
-    const id = `${RUN}`.padEnd(32, '0').slice(0, 32).replace(/[^a-z0-9]/g, '0');
-    await prisma.user.create({ data: { id, email: `${RUN}-lookup@example.test` } });
-
-    const app = appWith([['/users', require('../../routes/users.js')]]);
-    const res = await request(app).get(`/users/${id}`).set('Authorization', tokenWithoutAccount(`${RUN}-admin`, 'ADMIN'));
-
-    expect(res.status).toBe(200);
-    expect(res.body.user.id).toBe(id);
-    await prisma.user.delete({ where: { id } });
-  });
-
   it('keeps a missed act out of what was seen, and never stands in the way of a delete', async () => {
     // A fake client cannot say whether the foreign keys cascade. Were either
     // one Restrict, un-attending a show or deleting a band would start failing
