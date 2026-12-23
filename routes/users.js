@@ -38,7 +38,7 @@ const {
   removeDerivedCopies,
 } = require('../utils/accountDeletion');
 const { REGISTRATION_CLOSED_MESSAGE } = require('../utils/accounts');
-const { userSettingsLimitProblem } = require('../utils/userSettingsLimits');
+const { changeUserSettings } = require('../utils/userSettings');
 
 const LOGIN_LIMIT_MESSAGE = 'Too many failed sign-ins. Please wait a few minutes and try again.';
 
@@ -194,23 +194,10 @@ router.patch('/me/settings', auth, async (req, res) => {
     if (settings === undefined || typeof settings !== 'object' || Array.isArray(settings)) {
       return res.status(400).json({ error: 'settings must be a JSON object' });
     }
-    const existing = await prisma.user.findUnique({
-      where: { id: userId },
-      select: { settings: true },
-    });
-    // THO-1129: the Json column can hold a string or an array, and spreading one
-    // gives numbered keys that get written back (and trip the key bound).
-    const stored = existing?.settings;
-    const base = stored && typeof stored === 'object' && !Array.isArray(stored) ? stored : {};
-    const merged = { ...base, ...settings };
-    const problem = userSettingsLimitProblem(merged);
+    // `settings: null` passes the check above and has always been an empty change.
+    const { problem, settings: saved } = await changeUserSettings(prisma, userId, () => settings ?? {});
     if (problem) return res.status(400).json({ error: problem });
-    const user = await prisma.user.update({
-      where: { id: userId },
-      data: { settings: merged },
-      select: { id: true, settings: true },
-    });
-    res.json({ settings: user.settings });
+    res.json({ settings: saved });
   } catch (error) {
     console.error('Error updating settings:', error);
     res.status(500).json({ error: 'Internal server error' });

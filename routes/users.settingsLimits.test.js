@@ -7,6 +7,8 @@ import { buildApp, authHeader, installFakePrisma } from '../test/routeApp.js';
 // body limit is 10 MB, so a 5,000-key body answered 200 and grew the row.
 const prisma = installFakePrisma({
   user: { findUnique: vi.fn(), update: vi.fn() },
+  $queryRaw: vi.fn(async () => []),
+  $transaction: vi.fn(async (run) => run(prisma)),
 });
 
 const require = createRequire(import.meta.url);

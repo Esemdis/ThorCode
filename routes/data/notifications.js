@@ -8,6 +8,7 @@ const prisma = require("../../prisma/client");
 const { rateLimiter } = require("../../utils/rateLimiter");
 const { ticketState } = require("../../utils/ticketState");
 const { isTimeZone } = require("../../utils/weeklyRecap");
+const { changeUserSettings } = require("../../utils/userSettings");
 const { billForConcert } = require("../../utils/concertBill");
 const { UNLISTED, settleUnlisted } = require("../../utils/unlistedShows");
 const { checkView, checkable, isPending } = require("../../utils/followCheck");
@@ -348,11 +349,10 @@ router.put(
       // UTC, which in Sweden is when the sales open. Kept once set: the zone
       // is the account's, not this browser's.
       if (isTimeZone(req.body?.tz)) {
-        const user = await prisma.user.findUnique({ where: { id: req.user.id }, select: { settings: true } });
-        const settings = user?.settings && typeof user.settings === "object" && !Array.isArray(user.settings) ? user.settings : {};
-        if (!isTimeZone(settings.timeZone)) {
-          await prisma.user.update({ where: { id: req.user.id }, data: { settings: { ...settings, timeZone: req.body.tz } } });
-        }
+        const { problem } = await changeUserSettings(prisma, req.user.id, (stored) =>
+          (isTimeZone(stored.timeZone) ? null : { timeZone: req.body.tz }));
+        // The follow itself is saved, so settings that are full do not fail it.
+        if (problem) console.warn("[follows] time zone not saved:", problem);
       }
       res.json({ concert_id: concertId, tickets });
     } catch (error) {
