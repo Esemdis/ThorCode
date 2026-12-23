@@ -30,7 +30,9 @@ describe.skipIf(!url)('gear reviews', () => {
     prisma = require('../../prisma/client.js');
     signJWT = require('../../auth/signJWT.js');
     app = express().use(express.json())
-      .use('/travel/trips/:tripId/reviews', require('../../routes/travel/reviews.js'));
+      .use('/travel/trips/:tripId/reviews', require('../../routes/travel/reviews.js'))
+      // After the reviews mount: /travel/trips also matches /:tripId/reviews paths.
+      .use('/travel/trips', require('../../routes/travel/trips.js'));
   });
 
   afterAll(async () => {
@@ -103,5 +105,19 @@ describe.skipIf(!url)('gear reviews', () => {
     expect(keep.body.data.gear_item.review_status).toBeNull();
     expect(keep.body.data.gear_item.review_streak).toBe(1);
     expect(keep.body.data.gear_item.review_count).toBe(2);
+  });
+
+  // The only test of the real cascade: the unit fake removes reviews by hand.
+  it('clears the flag on gear when the trip holding its only review is deleted (THO-1316)', async () => {
+    const { user, trip, item } = await makeGearReviewTrip('deltrip');
+    const ditch = await review(user, trip, { trip_item_id: item.id, verdict: 'DITCH', add_to_gear: true });
+    const gearId = ditch.body.data.gear_item.id;
+    expect(ditch.body.data.gear_item.review_status).toBe('FLAGGED');
+
+    const res = await request(app).delete(`/travel/trips/${trip.id}`).set('Authorization', token(user.id));
+
+    expect(res.status).toBe(200);
+    const gear = await prisma.gearItem.findUnique({ where: { id: gearId } });
+    expect(gear).toMatchObject({ review_status: null, review_count: 0, last_review_at: null });
   });
 });
