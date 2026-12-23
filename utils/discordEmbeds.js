@@ -54,7 +54,7 @@ function buildDiscordEmbeds({ title: fullTitle, concerts }) {
 
   for (const concert of concerts ?? []) {
     const date = concert.concert_date
-      ? new Date(concert.concert_date).toLocaleDateString("en-GB", { day: "2-digit", month: "short", year: "numeric" })
+      ? new Date(concert.concert_date).toLocaleDateString("en-GB", { timeZone: "UTC", day: "2-digit", month: "short", year: "numeric" })
       : "TBA";
     const location = [concert.city, concert.country].filter(Boolean).map(escapeMarkdown).join(", ");
     const venue = withoutDanglingEscape(cut(escapeMarkdown(concert.venue || "Unknown venue"), VENUE_TEXT_MAX));
