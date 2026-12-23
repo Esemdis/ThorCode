@@ -5,7 +5,7 @@ import { buildApp, authHeader, installFakePrisma } from '../../test/routeApp.js'
 
 const prisma = installFakePrisma({
   concert: { findUnique: vi.fn(), deleteMany: vi.fn(async () => ({ count: 1 })) },
-  user: { findUnique: vi.fn(), update: vi.fn(async () => ({})) },
+  user: { findUnique: vi.fn(), update: vi.fn(async ({ data }) => data) },
   concertFollow: { findMany: vi.fn(), findUnique: vi.fn(async () => null), updateMany: vi.fn(async () => ({ count: 1 })), upsert: vi.fn(async () => ({})), deleteMany: vi.fn(async () => ({ count: 1 })) },
   concertListingCheck: { upsert: vi.fn(async () => ({})) },
   notificationSubscription: { findMany: vi.fn(), findFirst: vi.fn(), findUnique: vi.fn(), create: vi.fn(), delete: vi.fn(), count: vi.fn() },
@@ -54,7 +54,7 @@ describe('following a show for its tickets', () => {
     await request(app).put('/notifications/follows/300').set(...me).send({ tz: 'Europe/Stockholm' });
 
     expect(prisma.user.update).toHaveBeenCalledWith({
-      where: { id: 'user-1' }, data: { settings: { discord_user_id: '42', timeZone: 'Europe/Stockholm' } },
+      where: { id: 'user-1' }, data: { settings: { discord_user_id: '42', timeZone: 'Europe/Stockholm' } }, select: { settings: true },
     });
 
     prisma.user.update.mockClear();
@@ -74,7 +74,7 @@ describe('following a show for its tickets', () => {
     await request(app).put('/notifications/follows/300').set(...me).send({ tz: 'Europe/Stockholm' });
 
     expect(prisma.user.update).toHaveBeenCalledWith({
-      where: { id: 'user-1' }, data: { settings: { timeZone: 'Europe/Stockholm' } },
+      where: { id: 'user-1' }, data: { settings: { timeZone: 'Europe/Stockholm' } }, select: { settings: true },
     });
   });
 
