@@ -61,7 +61,18 @@ function movedFields(existing, incoming, now = new Date()) {
   if (next && !Number.isNaN(next.getTime())) {
     const day = (d) => Math.floor(d.getTime() / DAY_MS);
     const startOfToday = day(now) * DAY_MS;
-    if (next.getTime() >= startOfToday && day(next) !== day(was)) moved.concert_date = next;
+    if (next.getTime() >= startOfToday && day(next) !== day(was)) {
+      moved.concert_date = next;
+      // The source says how concert_date is read (Songkick stores a true
+      // instant, Bandsintown the venue's wall clock with a Z), so a date taken
+      // from a listing brings that listing's source and link with it. Left
+      // behind, a postponed show whose row was marked by the other site was
+      // read an hour or two off. Same rule as adoptedTime, which refuses
+      // another day on purpose and so cannot be reused here. A listing naming
+      // neither never clears what is stored.
+      if (incoming.source && incoming.source !== existing.source) moved.source = incoming.source;
+      if (incoming.url && incoming.url !== existing.url) moved.url = incoming.url;
+    }
   }
 
   const venue = typeof incoming.venue === 'string' ? incoming.venue.trim() : '';

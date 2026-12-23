@@ -467,6 +467,54 @@ describe('POST /bulk', () => {
       expect(written()[0].concert_date).toEqual(new Date('2030-09-12T19:00:00Z'));
     });
 
+    // Source says how concert_date is read: Songkick stores a true instant,
+    // Bandsintown the venue's wall clock with a Z. A date that moves without
+    // its source is read the wrong way by the calendar feed and /nearby.
+    it('brings the source and link along with a new date, so the time is read the way that source writes it (THO-1317)', async () => {
+      const { concertToIcs } = createRequire(import.meta.url)('../../utils/ics.js');
+      const row = stored({ event_id: 'sk_1', source: 'bandsintown', url: 'https://bandsintown.example/e/1' });
+      prisma.concert.findUnique.mockResolvedValue(row);
+
+      await ingest(again({
+        event_id: 'sk_1', source: 'songkick', url: 'https://songkick.example/c/1', concert_date: '2030-09-12T17:00:00Z',
+      }));
+
+      expect(written()[0]).toMatchObject({
+        concert_date: new Date('2030-09-12T17:00:00Z'), source: 'songkick', url: 'https://songkick.example/c/1',
+      });
+      expect(concertToIcs({ ...row, ...written()[0] })).toContain('DTSTART:20300912T170000Z');
+    });
+
+    it('does the same for a Bandsintown listing whose row was marked Songkick (THO-1317)', async () => {
+      prisma.concert.findUnique.mockResolvedValue(stored({ event_id: 'bit_1', source: 'songkick' }));
+
+      await ingest(again({ source: 'bandsintown', concert_date: '2030-09-12T19:00:00Z' }));
+
+      expect(written()[0]).toMatchObject({ concert_date: new Date('2030-09-12T19:00:00Z'), source: 'bandsintown' });
+    });
+
+    it('keeps the source and link it has when the listing that moved the show names neither (THO-1317)', async () => {
+      prisma.concert.findUnique.mockResolvedValue(stored({ source: 'bandsintown', url: 'https://bandsintown.example/e/1' }));
+
+      await ingest(again({ source: undefined, url: undefined, concert_date: '2030-09-12T19:00:00Z' }));
+
+      expect(written()[0].concert_date).toEqual(new Date('2030-09-12T19:00:00Z'));
+      expect(written()[0]).not.toHaveProperty('source');
+      expect(written()[0]).not.toHaveProperty('url');
+    });
+
+    it('leaves the source alone when only the venue moved (THO-1317)', async () => {
+      prisma.concert.findUnique.mockResolvedValue(stored({ source: 'bandsintown', url: 'https://bandsintown.example/e/1' }));
+
+      await ingest(again({
+        source: 'songkick', url: 'https://songkick.example/c/1', concert_date: '2030-05-01T19:00:00Z', venue: 'Cirkus', latitude: '59.3247', longitude: '18.0991',
+      }));
+
+      expect(written()[0]).toMatchObject({ venue: 'Cirkus' });
+      expect(written()[0]).not.toHaveProperty('source');
+      expect(written()[0]).not.toHaveProperty('url');
+    });
+
     it('takes a start time for the same day, and keeps one it has over a bare date', async () => {
       prisma.concert.findUnique.mockResolvedValue(stored({ concert_date: new Date('2030-05-01T00:00:00Z') }));
       await ingest(again({ concert_date: '2030-05-01T19:30:00Z' }));
