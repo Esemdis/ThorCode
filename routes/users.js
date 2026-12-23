@@ -1,6 +1,6 @@
 const express = require('express');
 const router = express.Router();
-const { validationResult, param } = require('express-validator');
+const { validationResult } = require('express-validator');
 const bcrypt = require('bcrypt');
 const multer = require('multer');
 const crypto = require('node:crypto');
@@ -262,41 +262,6 @@ router.get(
       res.json({ users, page, totalPages, total });
     } catch (error) {
       console.error('Error fetching users:', error);
-      res.status(500).json({ error: 'Internal server error' });
-    }
-  },
-);
-
-const cuidRegex = /^[a-z0-9]{32}$/;
-router.get(
-  '/:id',
-  auth,
-  roleCheck(['ADMIN']),
-  param('id')
-    .isString()
-    .matches(cuidRegex)
-    .withMessage('Invalid user ID format'),
-  async (req, res) => {
-    try {
-      const errors = validationResult(req);
-      // Check for validation errors
-      if (!errors.isEmpty()) {
-        return res.status(400).json({ errors: errors.array() });
-      }
-
-      // Fetch user by ID
-      const user = await prisma.user.findUnique({
-        where: { id: req.params.id },
-        select: PROFILE_SELECT,
-      });
-
-      if (!user) {
-        return res.status(404).json({ error: 'User not found' });
-      }
-
-      res.json({ user });
-    } catch (error) {
-      console.error('Error fetching user:', error);
       res.status(500).json({ error: 'Internal server error' });
     }
   },
