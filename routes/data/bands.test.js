@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach, beforeAll, afterAll } from 'vitest';
+import { describe, it, expect, vi, beforeEach, beforeAll, afterAll, afterEach } from 'vitest';
 import request from 'supertest';
 import { mkdtemp, mkdir, writeFile, readdir } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -2086,5 +2086,52 @@ describe('PATCH /bands/setlists/bulk with a null setlist (THO-1096)', () => {
     // toEqual cannot tell DbNull from JsonNull (both have no own properties),
     // and JsonNull is the very value this fix stops writing.
     expect(data[0][1]).toBe(PrismaTho1096.DbNull);
+  });
+});
+
+describe('GET /bands/setlist-pending across runs three days apart (THO-1315)', () => {
+  // python-crohn asks every third day and stores everything in one PATCH at the
+  // end of the run. With a 3 day limit the rows were minutes too young at the
+  // next run and were skipped, so setlists refreshed about every sixth day.
+  const sysTho1315 = () => authHeader({ id: 'sys', role: 'SYSTEM' });
+
+  function seedBandTho1315(stamp) {
+    const row = { id: 1, setlist_updated_at: stamp };
+    prisma.band.findMany = vi.fn(async ({ where }) => {
+      const threshold = where.OR[1].setlist_updated_at.lt;
+      return row.setlist_updated_at < threshold ? [{ id: 1 }] : [];
+    });
+    prisma.band.updateMany = vi.fn(async ({ data }) => {
+      row.setlist_updated_at = data.setlist_updated_at;
+      return { count: 1 };
+    });
+    return row;
+  }
+
+  // Not all timers: faking them all can hang supertest.
+  afterEach(() => { vi.useRealTimers(); });
+
+  it('has a band due at every run, though the last one stored it minutes after it asked', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    seedBandTho1315(new Date('2027-01-01T04:02:00Z'));
+    const due = [];
+    for (const day of ['04', '07', '10', '13', '16']) {
+      vi.setSystemTime(new Date(`2027-01-${day}T04:00:00Z`));
+      const { body } = await request(app).get('/bands/setlist-pending').set(...sysTho1315());
+      if (body.length) {
+        vi.setSystemTime(new Date(`2027-01-${day}T04:02:00Z`));
+        await request(app).patch('/bands/setlists/bulk').set(...sysTho1315()).send([{ id: 1, setlist: { songs: [] } }]);
+      }
+      due.push(body.length === 1);
+    }
+    expect(due).toEqual([true, true, true, true, true]);
+  });
+
+  it('leaves a band fetched the day before alone', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2027-01-04T04:00:00Z'));
+    seedBandTho1315(new Date('2027-01-03T04:00:00Z'));
+    const { body } = await request(app).get('/bands/setlist-pending').set(...sysTho1315());
+    expect(body).toEqual([]);
   });
 });

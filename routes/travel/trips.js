@@ -19,7 +19,11 @@ router.use(auth);
 router.get("/weather-pending", roleCheck(["SYSTEM"]), async (_req, res) => {
   try {
     const now = new Date();
-    const staleThreshold = new Date(now.getTime() - 24 * 60 * 60 * 1000);
+    // Shorter than the daily run on purpose: python-crohn asks at 04:00 and
+    // stores the forecasts a little after, so at 24 hours the row was seconds
+    // too young at the next run and every second run skipped it. 20 hours also
+    // clears the 23 hour day when summer time starts.
+    const staleThreshold = new Date(now.getTime() - 20 * 60 * 60 * 1000);
     const trips = await prisma.trip.findMany({
       where: {
         destination: { not: null },

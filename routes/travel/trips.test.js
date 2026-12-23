@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
+import { describe, it, expect, beforeAll, afterAll, afterEach, vi } from 'vitest';
 import request from 'supertest';
 import { inspect } from 'node:util';
 import { buildApp, authHeader, installFakePrisma } from '../../test/routeApp.js';
@@ -279,5 +279,55 @@ describe('GET /travel/trips/:id bag photo (THO-656, THO-1086)', () => {
 
     expect(prisma.gearItem.findMany).not.toHaveBeenCalled();
     expect(res.body.data.bags).toEqual({});
+  });
+});
+
+describe('GET /travel/trips/weather-pending across daily runs (THO-1315)', () => {
+  // python-crohn asks once a day and stores the forecasts a little after it
+  // asked. With a 24 hour limit the row was a few seconds too young at the next
+  // run and was skipped, so a trip got a new forecast every second day.
+  const sysTho1315 = () => authHeader({ id: 'sys', role: 'SYSTEM' });
+
+  // One trip whose findMany answers only if the route's own staleness
+  // threshold is later than its stamp, as the database would.
+  function seedTripTho1315(stamp) {
+    const row = { id: 1, weather_updated_at: stamp };
+    prisma.trip.findMany = vi.fn(async ({ where }) => {
+      const threshold = where.OR[1].OR[1].weather_updated_at.lt;
+      return row.weather_updated_at < threshold ? [{ id: 1 }] : [];
+    });
+    prisma.trip.updateMany = vi.fn(async ({ data }) => {
+      row.weather_updated_at = data.weather_updated_at;
+      return { count: 1 };
+    });
+    prisma.$transaction = (ops) => Promise.all(ops);
+    return row;
+  }
+
+  // Not all timers: faking them all can hang supertest.
+  afterEach(() => { vi.useRealTimers(); });
+
+  it('has a running trip due at every daily run, though the last one stored it a little after it asked', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    seedTripTho1315(new Date('2027-01-01T03:00:20Z'));
+    const due = [];
+    for (let day = 2; day <= 7; day++) {
+      vi.setSystemTime(new Date(`2027-01-0${day}T03:00:00Z`));
+      const { body } = await request(app).get('/weather-pending').set(...sysTho1315());
+      if (body.length) {
+        vi.setSystemTime(new Date(`2027-01-0${day}T03:00:20Z`));
+        await request(app).patch('/weather/bulk').set(...sysTho1315()).send([{ id: 1, weather_data: { days: [] } }]);
+      }
+      due.push(body.length === 1);
+    }
+    expect(due).toEqual([true, true, true, true, true, true]);
+  });
+
+  it('leaves a trip fetched earlier the same day alone', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2027-01-02T03:00:00Z'));
+    seedTripTho1315(new Date('2027-01-01T15:00:00Z'));
+    const { body } = await request(app).get('/weather-pending').set(...sysTho1315());
+    expect(body).toEqual([]);
   });
 });
