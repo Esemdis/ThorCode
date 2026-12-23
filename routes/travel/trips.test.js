@@ -97,6 +97,131 @@ describe('POST /travel/trips/:id/duplicate', () => {
   });
 });
 
+// Seeds the fakes afresh in each test: properties assigned to the shared fake
+// prisma carry over between tests, and another suite here assigns its own
+// $transaction. The fake trip.delete removes that trip's reviews, as the
+// database cascade does. It has no rollback, so these tests cannot prove one.
+function seedTripDeleteTho1316({ gear, reviews, tripOwner = 'user-1' }) {
+  const gearRows = new Map(gear.map((g) => [g.id, { essential: false, review_status: null, review_streak: 0, review_count: 0, last_review_at: null, ...g }]));
+  let reviewRows = reviews.map((r, i) => ({
+    id: i + 1, verdict: 'KEEP', rating: null, created_at: new Date('2026-01-01'),
+    trip_rel: { start_date: new Date('2026-01-01') }, ...r,
+  }));
+  prisma.gearItem = {
+    findUnique: vi.fn(async ({ where }) => (gearRows.has(where.id) ? { ...gearRows.get(where.id) } : null)),
+    update: vi.fn(async ({ where, data }) => Object.assign(gearRows.get(where.id), data)),
+  };
+  prisma.itemReview = {
+    findMany: vi.fn(async ({ where, distinct }) => {
+      if (where.trip_id !== undefined) {
+        const onTrip = reviewRows.filter((r) => r.trip_id === where.trip_id && r.gear_item_id != null);
+        if (!distinct) return onTrip;
+        const seen = new Set();
+        return onTrip.filter((r) => !seen.has(r.gear_item_id) && seen.add(r.gear_item_id))
+          .map((r) => ({ gear_item_id: r.gear_item_id }))
+          .sort((a, b) => a.gear_item_id - b.gear_item_id);
+      }
+      return reviewRows.filter((r) => r.gear_item_id === where.gear_item_id);
+    }),
+  };
+  prisma.trip.delete = vi.fn(async ({ where }) => {
+    if (where.user_id !== tripOwner) throw Object.assign(new Error('not found'), { code: 'P2025' });
+    reviewRows = reviewRows.filter((r) => r.trip_id !== where.id);
+    return { id: where.id };
+  });
+  prisma.$transaction = vi.fn((cb) => cb(prisma));
+  return gearRows;
+}
+
+describe('DELETE /travel/trips/:id recomputes the gear it reviewed (THO-1316)', () => {
+  it('clears a flag whose only review went with the deleted trip', async () => {
+    const gearRows = seedTripDeleteTho1316({
+      gear: [{ id: 7, review_status: 'FLAGGED', review_count: 1, last_review_at: new Date('2026-01-01') }],
+      reviews: [{ trip_id: 5, gear_item_id: 7, verdict: 'DITCH' }],
+    });
+
+    const res = await request(app).delete('/5').set(...authHeader());
+
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({ message: 'Trip deleted' });
+    expect(gearRows.get(7)).toMatchObject({ review_status: null, review_count: 0, last_review_at: null });
+  });
+
+  it('unlocks gear left with two good reviews once the third goes with the trip', async () => {
+    const gearRows = seedTripDeleteTho1316({
+      gear: [{ id: 7, review_status: 'LOCKED', review_streak: 3, review_count: 3 }],
+      reviews: [
+        { trip_id: 1, gear_item_id: 7, trip_rel: { start_date: new Date('2026-01-01') } },
+        { trip_id: 2, gear_item_id: 7, trip_rel: { start_date: new Date('2026-02-01') } },
+        { trip_id: 5, gear_item_id: 7, trip_rel: { start_date: new Date('2026-03-01') } },
+      ],
+    });
+
+    const res = await request(app).delete('/5').set(...authHeader());
+
+    expect(res.status).toBe(200);
+    expect(gearRows.get(7)).toMatchObject({ review_status: null, review_streak: 2, review_count: 2 });
+  });
+
+  it('recomputes each gear item once, and skips reviews of items not in the catalog', async () => {
+    seedTripDeleteTho1316({
+      gear: [{ id: 7 }, { id: 8 }],
+      reviews: [
+        { trip_id: 5, gear_item_id: 7 },
+        { trip_id: 5, gear_item_id: 7 },
+        { trip_id: 5, gear_item_id: 8 },
+        { trip_id: 5, gear_item_id: null },
+      ],
+    });
+
+    const res = await request(app).delete('/5').set(...authHeader());
+
+    expect(res.status).toBe(200);
+    expect(prisma.gearItem.update.mock.calls.map(([arg]) => arg.where.id)).toEqual([7, 8]);
+  });
+
+  it('keeps essential gear locked', async () => {
+    const gearRows = seedTripDeleteTho1316({
+      gear: [{ id: 7, essential: true, review_status: 'LOCKED', review_count: 1 }],
+      reviews: [{ trip_id: 5, gear_item_id: 7, verdict: 'DITCH' }],
+    });
+
+    await request(app).delete('/5').set(...authHeader());
+
+    expect(gearRows.get(7)).toMatchObject({ review_status: 'LOCKED', review_count: 0 });
+  });
+
+  it("answers 404 for someone else's trip and touches no gear", async () => {
+    seedTripDeleteTho1316({
+      gear: [{ id: 7, review_status: 'FLAGGED', review_count: 1 }],
+      reviews: [{ trip_id: 5, gear_item_id: 7, verdict: 'DITCH' }],
+      tripOwner: 'someone-else',
+    });
+
+    const res = await request(app).delete('/5').set(...authHeader());
+
+    expect(res.status).toBe(404);
+    expect(res.body.error).toBe('Trip not found');
+    expect(prisma.gearItem.update).not.toHaveBeenCalled();
+  });
+
+  it('answers an error when a recompute fails, from inside the transaction', async () => {
+    seedTripDeleteTho1316({
+      gear: [{ id: 7 }],
+      reviews: [{ trip_id: 5, gear_item_id: 7 }],
+    });
+    prisma.gearItem.update.mockRejectedValue(new Error('connection lost'));
+    const quiet = vi.spyOn(console, 'error').mockImplementation(() => {});
+
+    const res = await request(app).delete('/5').set(...authHeader());
+
+    expect(res.status).toBe(500);
+    // The fake has no rollback; this shows the failure leaves the callback, which is what rolls the real one back.
+    await expect(prisma.$transaction.mock.results[0].value).rejects.toThrow('connection lost');
+    quiet.mockRestore();
+  });
+});
+
 describe('GET /travel/trips/:id bag photo (THO-656, THO-1086)', () => {
   // A bag photo is up to 300 kB of base64. Selected through bag_rel it went out
   // once per item in the bag, 40 copies for a bag of 40 items.

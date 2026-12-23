@@ -9,6 +9,7 @@
 const express = require('express');
 const router = express.Router();
 const { shapeBandOverview } = require('../../../utils/bandOverview');
+const { startOfTodayUtc } = require('../../../utils/startOfTodayUtc');
 const { getArtists } = require('../../../utils/spotify');
 const { resolveArtistImages } = require('../../../utils/bandImages');
 const prisma = require('../../../prisma/client');
@@ -95,7 +96,8 @@ router.get('/upcoming/bands', auth, async (req, res) => {
 });
 
 async function loadUpcomingBands() {
-  const now = new Date();
+  // One boundary for both sides, so a show is never upcoming and last-played at once.
+  const startOfToday = startOfTodayUtc();
 
   // DISTINCT ON picks one row per band: the earliest concert still to come,
   // and the latest that has already happened. This replaced one findFirst per
@@ -109,7 +111,7 @@ async function loadUpcomingBands() {
         songkick_url: true,
         bandsintown_url: true,
         spotify_id: true,
-        _count: { select: { concerts: { where: { concert_rel: { concert_date: { gte: now } } } } } },
+        _count: { select: { concerts: { where: { concert_rel: { concert_date: { gte: startOfToday } } } } } },
       },
       orderBy: { name: 'asc' },
     }),
@@ -117,13 +119,13 @@ async function loadUpcomingBands() {
       SELECT DISTINCT ON (r.band) r.band AS band_id, c.concert_date, c.country, c.sold_out
       FROM "ConcertBandReference" r
       JOIN "Concert" c ON c.id = r.concert
-      WHERE c.concert_date >= ${now}
+      WHERE c.concert_date >= ${startOfToday}
       ORDER BY r.band, c.concert_date ASC`,
     prisma.$queryRaw`
       SELECT DISTINCT ON (r.band) r.band AS band_id, c.concert_date, c.country
       FROM "ConcertBandReference" r
       JOIN "Concert" c ON c.id = r.concert
-      WHERE c.concert_date < ${now}
+      WHERE c.concert_date < ${startOfToday}
       ORDER BY r.band, c.concert_date DESC`,
     // Every country a band is playing next, not just the one its soonest
     // concert is in — a band touring DE, NL and BE used to read as German.
@@ -132,7 +134,7 @@ async function loadUpcomingBands() {
       SELECT r.band AS band_id, array_agg(DISTINCT c.country ORDER BY c.country) AS countries
       FROM "ConcertBandReference" r
       JOIN "Concert" c ON c.id = r.concert
-      WHERE c.concert_date >= ${now} AND c.country IS NOT NULL
+      WHERE c.concert_date >= ${startOfToday} AND c.country IS NOT NULL
       GROUP BY r.band`,
     // The soonest show in every city, not just the soonest show overall. The
     // overview leads with the one nearest you, and "nearest" depends on your
@@ -148,7 +150,7 @@ async function loadUpcomingBands() {
       FROM "ConcertBandReference" r
       JOIN "Concert" c ON c.id = r.concert
       LEFT JOIN "City" city ON city.id = c.city_id
-      WHERE c.concert_date >= ${now}
+      WHERE c.concert_date >= ${startOfToday}
       ORDER BY r.band, c.country, c.city, c.concert_date ASC`,
   ]);
 

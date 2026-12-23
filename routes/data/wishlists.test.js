@@ -1149,6 +1149,22 @@ describe('GET /wishlists/:id times_seen', () => {
     expect(await timesSeen()).toEqual({ Gojira: 1, Mastodon: 1 });
   });
 
+  it('does not count a show tonight as seen before the day is over (THO-1314)', async () => {
+    // Going to a show with no start time (stored at 00:00Z) is not having seen it.
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      vi.setSystemTime(new Date('2026-12-23T18:00:00Z'));
+      prisma.concertAttendance.findMany.mockImplementation(async ({ where }) => [
+        seen('2026-12-22', [1]),
+        ...(new Date('2026-12-23T00:00:00Z') < where.concert_rel.concert_date.lt ? [seen('2026-12-23', [1])] : []),
+      ]);
+
+      expect((await timesSeen()).Gojira).toBe(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('leaves out an act you missed, whichever copy of the night says so', async () => {
     prisma.concertAttendance.findMany.mockResolvedValue([
       seen('2025-06-21', [1, 2]),
@@ -2595,6 +2611,32 @@ describe('GET /wishlists/:id/recent-concerts', () => {
     expect(res.status).toBe(200);
     expect(prisma.concert.findMany.mock.calls[0][0].select.sold_out).toBe(true);
     expect(res.body.groups[0].concerts[0].sold_out).toBe(true);
+  });
+
+  it('lists a show tonight with no start time (THO-1314)', async () => {
+    // Stored at 00:00Z of its day; a lower bound of "now" drops it all day.
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      vi.setSystemTime(new Date('2026-12-23T18:00:00Z'));
+      const tonight = new Date('2026-12-23T00:00:00Z');
+      prisma.wishlist.findUnique.mockResolvedValue({ id: 7, user_id: 'user-1', bands: [{ band_id: 1, tier: 1 }] });
+      prisma.concert.findMany.mockImplementation(async ({ where }) => (
+        where.concert_date && tonight >= where.concert_date.gte
+          ? [{
+            id: 9, name: null, city: 'Oslo', country: 'NO', venue: 'Spektrum',
+            concert_date: tonight, url: null, festival: false, sold_out: false,
+            created_at: new Date('2026-12-01'), latitude: null, longitude: null,
+            bands: [{ band_rel: { id: 1, name: 'Ghost' } }],
+          }]
+          : []));
+
+      const res = await request(app).get('/wishlists/7/recent-concerts').set(...authHeader({ id: 'user-1' }));
+
+      expect(res.status).toBe(200);
+      expect(res.body.groups[0].concerts.map((c) => c.id)).toEqual([9]);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('sends what the map popup reads, as /new does', async () => {

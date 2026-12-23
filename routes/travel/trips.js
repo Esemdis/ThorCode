@@ -11,6 +11,7 @@ const { fail, error: sendError, paginate, sendList } = require("../../utils/apiR
 const { sumCounts } = require("../../utils/bulkCounts");
 const { normaliseTripInput } = require("../../utils/travel/tripInput");
 const { TRIP_ITEM_BAG_SELECT, bagsOfTripItems } = require("../../utils/travel/tripBags");
+const { recomputeGearReviewStatus } = require("../../utils/reviewStatus");
 
 router.use(auth);
 
@@ -242,9 +243,22 @@ router.delete("/:id", param("id").isInt(), async (req, res) => {
   if (!errors.isEmpty()) return res.status(400).json({ error: "Invalid id" });
 
   try {
-    await prisma.trip.delete({
-      where: { id: parseInt(req.params.id, 10), user_id: req.user.id },
-    });
+    const tripId = parseInt(req.params.id, 10);
+    // The cascade removes the trip's reviews, and a gear item's status is stored
+    // on its row (THO-1316): without a recompute a deleted trip kept flagging or
+    // locking gear. The ids are read before the delete, while the reviews still
+    // exist, and recomputed after it, on tx so they see the delete. One at a
+    // time and in id order, so two deletes touching shared gear cannot deadlock.
+    await prisma.$transaction(async (tx) => {
+      const reviewed = await tx.itemReview.findMany({
+        where: { trip_id: tripId, gear_item_id: { not: null } },
+        select: { gear_item_id: true },
+        distinct: ["gear_item_id"],
+        orderBy: { gear_item_id: "asc" },
+      });
+      await tx.trip.delete({ where: { id: tripId, user_id: req.user.id } });
+      for (const { gear_item_id } of reviewed) await recomputeGearReviewStatus(gear_item_id, tx);
+    }, { timeout: 30000 });
     res.json({ message: "Trip deleted" });
   } catch (err) {
     fail(res, err, { context: `DELETE trip ${req.params.id}`, notFound: "Trip not found" });

@@ -467,6 +467,54 @@ describe('POST /bulk', () => {
       expect(written()[0].concert_date).toEqual(new Date('2030-09-12T19:00:00Z'));
     });
 
+    // Source says how concert_date is read: Songkick stores a true instant,
+    // Bandsintown the venue's wall clock with a Z. A date that moves without
+    // its source is read the wrong way by the calendar feed and /nearby.
+    it('brings the source and link along with a new date, so the time is read the way that source writes it (THO-1317)', async () => {
+      const { concertToIcs } = createRequire(import.meta.url)('../../utils/ics.js');
+      const row = stored({ event_id: 'sk_1', source: 'bandsintown', url: 'https://bandsintown.example/e/1' });
+      prisma.concert.findUnique.mockResolvedValue(row);
+
+      await ingest(again({
+        event_id: 'sk_1', source: 'songkick', url: 'https://songkick.example/c/1', concert_date: '2030-09-12T17:00:00Z',
+      }));
+
+      expect(written()[0]).toMatchObject({
+        concert_date: new Date('2030-09-12T17:00:00Z'), source: 'songkick', url: 'https://songkick.example/c/1',
+      });
+      expect(concertToIcs({ ...row, ...written()[0] })).toContain('DTSTART:20300912T170000Z');
+    });
+
+    it('does the same for a Bandsintown listing whose row was marked Songkick (THO-1317)', async () => {
+      prisma.concert.findUnique.mockResolvedValue(stored({ event_id: 'bit_1', source: 'songkick' }));
+
+      await ingest(again({ source: 'bandsintown', concert_date: '2030-09-12T19:00:00Z' }));
+
+      expect(written()[0]).toMatchObject({ concert_date: new Date('2030-09-12T19:00:00Z'), source: 'bandsintown' });
+    });
+
+    it('keeps the source and link it has when the listing that moved the show names neither (THO-1317)', async () => {
+      prisma.concert.findUnique.mockResolvedValue(stored({ source: 'bandsintown', url: 'https://bandsintown.example/e/1' }));
+
+      await ingest(again({ source: undefined, url: undefined, concert_date: '2030-09-12T19:00:00Z' }));
+
+      expect(written()[0].concert_date).toEqual(new Date('2030-09-12T19:00:00Z'));
+      expect(written()[0]).not.toHaveProperty('source');
+      expect(written()[0]).not.toHaveProperty('url');
+    });
+
+    it('leaves the source alone when only the venue moved (THO-1317)', async () => {
+      prisma.concert.findUnique.mockResolvedValue(stored({ source: 'bandsintown', url: 'https://bandsintown.example/e/1' }));
+
+      await ingest(again({
+        source: 'songkick', url: 'https://songkick.example/c/1', concert_date: '2030-05-01T19:00:00Z', venue: 'Cirkus', latitude: '59.3247', longitude: '18.0991',
+      }));
+
+      expect(written()[0]).toMatchObject({ venue: 'Cirkus' });
+      expect(written()[0]).not.toHaveProperty('source');
+      expect(written()[0]).not.toHaveProperty('url');
+    });
+
     it('takes a start time for the same day, and keeps one it has over a bare date', async () => {
       prisma.concert.findUnique.mockResolvedValue(stored({ concert_date: new Date('2030-05-01T00:00:00Z') }));
       await ingest(again({ concert_date: '2030-05-01T19:30:00Z' }));
@@ -1184,6 +1232,49 @@ describe('the handlers actually run', () => {
   it('serves one band\'s upcoming shows to a signed-in caller', async () => {
     const res = await request(app).get('/bands/1/upcoming').set(...authHeader({ id: 'user-1' }));
     expect(res.status).toBe(200);
+  });
+
+  it('lists a show tonight with no start time on the band page (THO-1314)', async () => {
+    // A show without a start time is stored at 00:00Z of its day, so a
+    // lower bound of "now" drops it from the first minute of that day.
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      vi.setSystemTime(new Date('2026-12-23T18:00:00Z'));
+      const tonight = new Date('2026-12-23T00:00:00Z');
+      prisma.band.findUnique.mockResolvedValue({ id: 3, name: 'Opeth', spotify_id: 'x', image_url: null });
+      prisma.concert.findMany.mockImplementation(async ({ where }) => (
+        where.concert_date && tonight >= where.concert_date.gte
+          ? [{ id: 9, name: null, venue: 'Zenith', city: 'Munich', country: 'DE', concert_date: tonight, metadata: null, bands: [] }]
+          : []));
+
+      const res = await request(app).get('/bands/3/upcoming').set(...authHeader({ id: 'user-1' }));
+
+      expect(res.status).toBe(200);
+      expect(res.body.upcoming).toHaveLength(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('counts tonight\'s show with no start time as upcoming in the band overview, not as the last one played (THO-1314)', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      vi.setSystemTime(new Date('2026-12-23T18:00:00Z'));
+      const boundary = new Date('2026-12-23T00:00:00.000Z');
+
+      await request(app).get('/upcoming/bands').set(...authHeader()).expect(200);
+
+      const countWhere = prisma.band.findMany.mock.calls[0][0].select._count.select.concerts.where;
+      expect(countWhere.concert_rel.concert_date.gte).toEqual(boundary);
+      expect(prisma.$queryRaw).toHaveBeenCalledTimes(4);
+      const calls = prisma.$queryRaw.mock.calls;
+      for (const call of calls) expect(call.slice(1)).toEqual([boundary]);
+      // Call order: next show, last show, countries, cities.
+      expect(calls[1][0].join('?')).toContain('concert_date <');
+      for (const i of [0, 2, 3]) expect(calls[i][0].join('?')).toContain('concert_date >=');
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('turns away an unauthenticated caller, who would otherwise spend our Spotify quota', async () => {

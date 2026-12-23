@@ -11,6 +11,7 @@ const router = express.Router();
 const { validationResult, param, body } = require("express-validator");
 const { deduplicateConcerts } = require("../../../utils/concertDedup");
 const { groupConcertsByBand } = require("../../../utils/concertUpdateGroups");
+const { startOfTodayUtc } = require("../../../utils/startOfTodayUtc");
 const auth = require("../../../auth/verifyJWT");
 const roleCheck = require("../../../middlewares/roleCheck");
 const prisma = require("../../../prisma/client");
@@ -42,7 +43,7 @@ async function computeSeenCounts(wishlistId) {
   const attendances = await prisma.concertAttendance.findMany({
     where: {
       wishlist_id: wishlistId,
-      concert_rel: { concert_date: { lt: new Date() } },
+      concert_rel: { concert_date: { lt: startOfTodayUtc() } },
     },
     select: {
       concert_rel: {
@@ -417,7 +418,7 @@ router.get(
 
       const concerts = await prisma.concert.findMany({
         where: {
-          concert_date: { gte: new Date() },
+          concert_date: { gte: startOfTodayUtc() },
           bands: { some: { band: { in: bandIds } } },
         },
         orderBy: { created_at: "desc" },
