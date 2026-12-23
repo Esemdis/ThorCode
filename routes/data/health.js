@@ -35,10 +35,12 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 // fetch, so a show in October is not "missing" its weather in September.
 const FORECAST_DAYS = 16;
 
-// The staleness rule in GET /bands/setlist-pending, which is what the Setlists
-// button ends up asking for. Duplicated rather than imported because that
-// route hands the value to Prisma inline; if one moves, this comment is the
-// thread back to the other.
+// Near the staleness rule in GET /bands/setlist-pending, which is what the
+// Setlists button ends up asking for, but not equal to it: the feed asks at
+// 2.5 days so a run never misses the rows its predecessor stored a little
+// after it asked. This count stays at 3 because concert-map prints it as "over
+// three days old". Not imported because that route hands its value to Prisma
+// inline; if one moves, this comment is the thread back to the other.
 const SETLIST_STALE_DAYS = 3;
 
 /**

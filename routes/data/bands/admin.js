@@ -148,16 +148,19 @@ router.get('/weather-pending', auth, roleCheck(['SYSTEM']), async (_req, res) =>
   }
 });
 
-// GET /bands/setlist-pending — bands with no setlist or stale setlist (> 3 days)
+// GET /bands/setlist-pending — bands with no setlist or stale setlist (> 2.5 days)
 // ?force=true returns all bands regardless of when they were last updated (SYSTEM only)
 router.get('/bands/setlist-pending', auth, roleCheck(['SYSTEM']), async (req, res) => {
   try {
     const force = req.query.force === 'true';
-    const threeDaysAgo = new Date(Date.now() - 3 * 24 * 60 * 60 * 1000);
+    // Shorter than the every-third-day run on purpose: python-crohn stores
+    // everything in one PATCH at the end of a run, so at 3 days the rows were
+    // minutes too young at the next run and every second run skipped them.
+    const staleBefore = new Date(Date.now() - 2.5 * 24 * 60 * 60 * 1000);
     const where = force ? {} : {
       OR: [
         { setlist: { equals: Prisma.DbNull } },
-        { setlist_updated_at: { lt: threeDaysAgo } },
+        { setlist_updated_at: { lt: staleBefore } },
       ],
     };
     const bands = await prisma.band.findMany({
