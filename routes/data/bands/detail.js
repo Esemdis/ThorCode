@@ -10,6 +10,7 @@ const express = require('express');
 const router = express.Router();
 const { validationResult, body } = require('express-validator');
 const axios = require('axios');
+const { startOfTodayUtc } = require('../../../utils/startOfTodayUtc');
 const { canonicalBandName } = require('../../../utils/lineupNames');
 const { grantsScope, suggestFromListening } = require('../../../utils/listeningSuggestions');
 const { searchArtists, getArtists } = require('../../../utils/spotify');
@@ -83,10 +84,9 @@ router.get('/bands/:bandId/upcoming', auth, bandPageRateLimit, async (req, res) 
     const images = await resolveArtistImages([spotifyId], bandImageDeps);
     const bandWithImage = { ...band, image: images[spotifyId] ?? null, spotify_checked_at: undefined };
 
-    const now = new Date();
     const concerts = await prisma.concert.findMany({
       where: {
-        concert_date: { gte: now },
+        concert_date: { gte: startOfTodayUtc() },
         bands: { some: { band: bandId } },
       },
       select: {
