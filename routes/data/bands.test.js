@@ -1186,6 +1186,49 @@ describe('the handlers actually run', () => {
     expect(res.status).toBe(200);
   });
 
+  it('lists a show tonight with no start time on the band page (THO-1314)', async () => {
+    // A show without a start time is stored at 00:00Z of its day, so a
+    // lower bound of "now" drops it from the first minute of that day.
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      vi.setSystemTime(new Date('2026-12-23T18:00:00Z'));
+      const tonight = new Date('2026-12-23T00:00:00Z');
+      prisma.band.findUnique.mockResolvedValue({ id: 3, name: 'Opeth', spotify_id: 'x', image_url: null });
+      prisma.concert.findMany.mockImplementation(async ({ where }) => (
+        where.concert_date && tonight >= where.concert_date.gte
+          ? [{ id: 9, name: null, venue: 'Zenith', city: 'Munich', country: 'DE', concert_date: tonight, metadata: null, bands: [] }]
+          : []));
+
+      const res = await request(app).get('/bands/3/upcoming').set(...authHeader({ id: 'user-1' }));
+
+      expect(res.status).toBe(200);
+      expect(res.body.upcoming).toHaveLength(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('counts tonight\'s show with no start time as upcoming in the band overview, not as the last one played (THO-1314)', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      vi.setSystemTime(new Date('2026-12-23T18:00:00Z'));
+      const boundary = new Date('2026-12-23T00:00:00.000Z');
+
+      await request(app).get('/upcoming/bands').set(...authHeader()).expect(200);
+
+      const countWhere = prisma.band.findMany.mock.calls[0][0].select._count.select.concerts.where;
+      expect(countWhere.concert_rel.concert_date.gte).toEqual(boundary);
+      expect(prisma.$queryRaw).toHaveBeenCalledTimes(4);
+      const calls = prisma.$queryRaw.mock.calls;
+      for (const call of calls) expect(call.slice(1)).toEqual([boundary]);
+      // Call order: next show, last show, countries, cities.
+      expect(calls[1][0].join('?')).toContain('concert_date <');
+      for (const i of [0, 2, 3]) expect(calls[i][0].join('?')).toContain('concert_date >=');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('turns away an unauthenticated caller, who would otherwise spend our Spotify quota', async () => {
     // The handler calls matchBandToSpotify, which writes to the band row and
     // burns a third-party request. Open to the world that is a free proxy.
