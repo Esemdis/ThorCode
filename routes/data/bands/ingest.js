@@ -85,6 +85,63 @@ function movedFields(existing, incoming, now = new Date()) {
   return moved;
 }
 
+/**
+ * The City row a show belongs under, made if there is none yet.
+ *
+ * @returns {Promise<{cityId: number|null, cityName: string}>} cityId is null
+ *   when the listing does not say both city and country
+ */
+async function fileCity(tx, concert) {
+  let cityId = null;
+  let cityName = concert.city;
+  if (concert.city && concert.country) {
+    const coord = (v) => {
+      const n = parseFloat(v);
+      return Number.isFinite(n) ? n : null;
+    };
+    const latitude = coord(concert.latitude);
+    const longitude = coord(concert.longitude);
+    const hasCoords = latitude != null && longitude != null;
+
+    // Another spelling of a place already stored nearby ("Wien" by
+    // "Vienna") goes on that row, under its name: see utils/cityMatch.js.
+    const match = await storedCity(tx, { name: concert.city, country: concert.country, latitude, longitude });
+    if (match) cityName = match.name;
+
+    const cityRecord = await tx.city.upsert({
+      where: { name_country: { name: cityName, country: concert.country } },
+      create: {
+        name: cityName,
+        country: concert.country,
+        latitude: hasCoords ? latitude : null,
+        longitude: hasCoords ? longitude : null,
+        reachable: concert.reachable ?? null,
+      },
+      update: {
+        // Never overwrite manually set flight_price. Coordinates are
+        // backfilled below rather than here: what to write depends on
+        // what the row already holds, which an upsert's update cannot
+        // read.
+        ...(concert.reachable && { reachable: concert.reachable }),
+      },
+      select: { id: true, latitude: true, longitude: true },
+    });
+    cityId = cityRecord.id;
+
+    // Backfill only — which is what the update above always claimed to
+    // do, while in fact writing whatever arrived. A city's stored point
+    // moved to the venue of whichever show was scraped last, so two
+    // rooms on opposite sides of a city kept dragging it between them,
+    // and with it every distance and map pin drawn from the city rather
+    // than the show. Written as a second statement, the way the
+    // setlist.fm attendance route writes it.
+    if (hasCoords && (cityRecord.latitude == null || cityRecord.longitude == null)) {
+      await tx.city.update({ where: { id: cityId }, data: { latitude, longitude } });
+    }
+  }
+  return { cityId, cityName };
+}
+
 // Bulk insert concerts with deduplication
 router.post(
   '/bulk',
@@ -224,10 +281,25 @@ router.post(
                 ...moved,
               };
 
+              // A show at a new position may be in another city, which its card
+              // and the city watches go by.
+              if (moved.venue && concert.city && concert.country) {
+                const { cityId, cityName } = await fileCity(tx, concert);
+                if (cityId !== existingByEventId.city_id) {
+                  const place = {
+                    city: cityName, country: concert.country, city_id: cityId,
+                    // As an insert writes it: the old city's answer says nothing about this one.
+                    reachable: concert.reachable ?? null,
+                  };
+                  Object.assign(moved, place);
+                  Object.assign(concertFieldUpdate, place);
+                }
+              }
+
               // A moved show, or one stored with no venue name, is at another Venue now.
               if (concertFieldUpdate.venue) {
                 concertFieldUpdate.venue_id = await venueId(tx, {
-                  name: concertFieldUpdate.venue, cityId: existingByEventId.city_id,
+                  name: concertFieldUpdate.venue, cityId: concertFieldUpdate.city_id ?? existingByEventId.city_id,
                   latitude: concert.latitude, longitude: concert.longitude,
                 });
               }
@@ -281,8 +353,8 @@ router.post(
                   soldOut: becameSoldOut ? {
                     concertId: existingByEventId.id,
                     name: betterName || existingByEventId.name,
-                    city: existingByEventId.city,
-                    country: existingByEventId.country,
+                    city: concertFieldUpdate.city ?? existingByEventId.city,
+                    country: concertFieldUpdate.country ?? existingByEventId.country,
                     concert_date: existingByEventId.concert_date,
                   } : null,
                 };
@@ -355,53 +427,7 @@ router.post(
           }
 
           // Find or create city record
-          let cityId = null;
-          let cityName = concert.city;
-          if (concert.city && concert.country) {
-            const coord = (v) => {
-              const n = parseFloat(v);
-              return Number.isFinite(n) ? n : null;
-            };
-            const latitude = coord(concert.latitude);
-            const longitude = coord(concert.longitude);
-            const hasCoords = latitude != null && longitude != null;
-
-            // Another spelling of a place already stored nearby ("Wien" by
-            // "Vienna") goes on that row, under its name: see utils/cityMatch.js.
-            const match = await storedCity(tx, { name: concert.city, country: concert.country, latitude, longitude });
-            if (match) cityName = match.name;
-
-            const cityRecord = await tx.city.upsert({
-              where: { name_country: { name: cityName, country: concert.country } },
-              create: {
-                name: cityName,
-                country: concert.country,
-                latitude: hasCoords ? latitude : null,
-                longitude: hasCoords ? longitude : null,
-                reachable: concert.reachable ?? null,
-              },
-              update: {
-                // Never overwrite manually set flight_price. Coordinates are
-                // backfilled below rather than here: what to write depends on
-                // what the row already holds, which an upsert's update cannot
-                // read.
-                ...(concert.reachable && { reachable: concert.reachable }),
-              },
-              select: { id: true, latitude: true, longitude: true },
-            });
-            cityId = cityRecord.id;
-
-            // Backfill only — which is what the update above always claimed to
-            // do, while in fact writing whatever arrived. A city's stored point
-            // moved to the venue of whichever show was scraped last, so two
-            // rooms on opposite sides of a city kept dragging it between them,
-            // and with it every distance and map pin drawn from the city rather
-            // than the show. Written as a second statement, the way the
-            // setlist.fm attendance route writes it.
-            if (hasCoords && (cityRecord.latitude == null || cityRecord.longitude == null)) {
-              await tx.city.update({ where: { id: cityId }, data: { latitude, longitude } });
-            }
-          }
+          const { cityId, cityName } = await fileCity(tx, concert);
 
           const newConcert = await tx.concert.create({
             data: {

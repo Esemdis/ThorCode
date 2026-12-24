@@ -515,6 +515,43 @@ describe('POST /bulk', () => {
       expect(written()[0]).not.toHaveProperty('url');
     });
 
+    it('takes the new city along when the venue moves to another one (THO-1319)', async () => {
+      prisma.concert.findUnique.mockResolvedValue(stored());
+      prisma.city.findMany.mockResolvedValue([]);
+      prisma.city.upsert.mockResolvedValue({ id: 9, latitude: 57.7089, longitude: 11.9746 });
+
+      await ingest(again({ city: 'Göteborg', venue: 'Pustervik', latitude: '57.6990', longitude: '11.9520', reachable: 'false' }));
+
+      expect(written()[0]).toMatchObject({ venue: 'Pustervik', city: 'Göteborg', country: 'SE', city_id: 9, reachable: 'false' });
+      // The new Venue row is filed under the new city.
+      expect(prisma.$queryRaw.mock.calls.at(-1)[3]).toBe(9);
+    });
+
+    it('names the new place in the sold-out notice of a show moved abroad, as the stored city spells it (THO-1319)', async () => {
+      prisma.concert.findUnique.mockResolvedValue(stored({ reachable: 'true' }));
+      const copenhagen = { id: 12, name: 'Copenhagen', country: 'DK', latitude: 55.6761, longitude: 12.5683 };
+      prisma.city.findMany.mockResolvedValue([copenhagen]);
+      prisma.city.upsert.mockResolvedValue(copenhagen);
+
+      const res = await ingest(again({
+        city: 'København', country: 'DK', venue: 'Vega', latitude: '55.6683', longitude: '12.5440', sold_out: true, reachable: undefined,
+      }));
+
+      // The old city's reachable does not follow the show.
+      expect(written()[0]).toMatchObject({ city: 'Copenhagen', country: 'DK', city_id: 12, reachable: null });
+      expect(res.body.newlySoldOut).toMatchObject([{ concertId: 55, city: 'Copenhagen', country: 'DK' }]);
+    });
+
+    it('leaves the city alone when the new venue is in the same one (THO-1319)', async () => {
+      prisma.concert.findUnique.mockResolvedValue(stored());
+
+      await ingest(again({ venue: 'Cirkus', latitude: '59.3247', longitude: '18.0991' }));
+
+      expect(written()[0]).toMatchObject({ venue: 'Cirkus' });
+      expect(written()[0]).not.toHaveProperty('city');
+      expect(written()[0]).not.toHaveProperty('city_id');
+    });
+
     it('takes a start time for the same day, and keeps one it has over a bare date', async () => {
       prisma.concert.findUnique.mockResolvedValue(stored({ concert_date: new Date('2030-05-01T00:00:00Z') }));
       await ingest(again({ concert_date: '2030-05-01T19:30:00Z' }));
