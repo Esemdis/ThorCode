@@ -73,6 +73,8 @@ const CHIP_LIMIT = 10;
 function fmtDate(date) {
   if (!date) return "Date TBA";
   return new Date(date).toLocaleDateString("en-GB", {
+    // concert_date is filed by its UTC day; the server's zone would move a late show.
+    timeZone: "UTC",
     weekday: "short",
     day: "numeric",
     month: "short",
