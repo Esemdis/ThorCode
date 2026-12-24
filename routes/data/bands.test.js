@@ -520,9 +520,9 @@ describe('POST /bulk', () => {
       prisma.city.findMany.mockResolvedValue([]);
       prisma.city.upsert.mockResolvedValue({ id: 9, latitude: 57.7089, longitude: 11.9746 });
 
-      await ingest(again({ city: 'Göteborg', venue: 'Pustervik', latitude: '57.6990', longitude: '11.9520' }));
+      await ingest(again({ city: 'Göteborg', venue: 'Pustervik', latitude: '57.6990', longitude: '11.9520', reachable: 'false' }));
 
-      expect(written()[0]).toMatchObject({ venue: 'Pustervik', city: 'Göteborg', country: 'SE', city_id: 9 });
+      expect(written()[0]).toMatchObject({ venue: 'Pustervik', city: 'Göteborg', country: 'SE', city_id: 9, reachable: 'false' });
       // The new Venue row is filed under the new city.
       expect(prisma.$queryRaw.mock.calls.at(-1)[3]).toBe(9);
     });
