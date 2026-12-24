@@ -10,6 +10,7 @@ const prisma = require("../../prisma/client");
 const { fail, error: sendError, paginate, sendList } = require("../../utils/apiResponse");
 const { sumCounts } = require("../../utils/bulkCounts");
 const { normaliseTripInput } = require("../../utils/travel/tripInput");
+const { FORECAST_FIELDS, changesForecast } = require("../../utils/travel/tripWeather");
 const { TRIP_ITEM_BAG_SELECT, bagsOfTripItems } = require("../../utils/travel/tripBags");
 const { recomputeGearReviewStatus } = require("../../utils/reviewStatus");
 
@@ -210,10 +211,10 @@ router.patch("/:id", param("id").isInt(), async (req, res) => {
     // A partial date update has to be checked against the other half already
     // on the trip. Keep the lookup scoped to the caller, just like the write,
     // so an absent trip and somebody else's trip both answer 404.
-    if (('start_date' in data) !== ('end_date' in data)) {
+    if (FORECAST_FIELDS.some((field) => field in data)) {
       const existing = await prisma.trip.findFirst({
         where: { id: tripId, user_id: req.user.id },
-        select: { start_date: true, end_date: true },
+        select: { destination: true, start_date: true, end_date: true },
       });
       if (!existing) return res.status(404).json({ error: "Trip not found" });
 
@@ -221,6 +222,13 @@ router.patch("/:id", param("id").isInt(), async (req, res) => {
       const endDate = 'end_date' in data ? data.end_date : existing.end_date;
       if (startDate && endDate && endDate < startDate) {
         return res.status(400).json({ error: "The trip ends before it starts" });
+      }
+
+      // No forecast rather than one for the old place or days. It also makes the
+      // trip due at the next sync, which skips a finished trip that has one.
+      if (changesForecast(existing, data)) {
+        data.weather_data = Prisma.DbNull;
+        data.weather_updated_at = null;
       }
     }
 

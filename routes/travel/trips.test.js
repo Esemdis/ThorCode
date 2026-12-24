@@ -1,6 +1,7 @@
 import { describe, it, expect, beforeAll, afterAll, afterEach, vi } from 'vitest';
 import request from 'supertest';
 import { inspect } from 'node:util';
+import { Prisma } from '@prisma/client';
 import { buildApp, authHeader, installFakePrisma } from '../../test/routeApp.js';
 
 // Seeded before the router is imported — see installFakePrisma.
@@ -329,5 +330,51 @@ describe('GET /travel/trips/weather-pending across daily runs (THO-1315)', () =>
     seedTripTho1315(new Date('2027-01-01T15:00:00Z'));
     const { body } = await request(app).get('/weather-pending').set(...sysTho1315());
     expect(body).toEqual([]);
+  });
+});
+
+describe('PATCH /travel/trips/:id and the stored forecast (THO-1320)', () => {
+  const day = (s) => new Date(`${s}T00:00:00.000Z`);
+  const lisbon = { destination: 'Lisbon', start_date: day('2027-03-01'), end_date: day('2027-03-05') };
+  // What travel-bag's form sends on every save, changed or not.
+  const form = { name: 'Trip', destination: 'Lisbon', start_date: '2027-03-01', end_date: '2027-03-05', tags: [] };
+
+  async function saved(body) {
+    prisma.trip.findFirst.mockResolvedValue(lisbon);
+    prisma.trip.update.mockImplementation(async ({ data }) => ({ id: 5, ...data }));
+    const res = await request(app).patch('/5').set(...authHeader()).send(body);
+    expect(res.status).toBe(200);
+    return prisma.trip.update.mock.calls[0][0].data;
+  }
+
+  it.each([
+    ['destination', { ...form, destination: 'Porto' }],
+    ['dates', { ...form, end_date: '2027-03-06' }],
+    ['last day alone', { end_date: '2027-03-06' }],
+  ])('drops the forecast when the %s changed', async (_what, body) => {
+    const data = await saved(body);
+
+    expect(data.weather_data).toBe(Prisma.DbNull);
+    expect(data.weather_updated_at).toBeNull();
+  });
+
+  it.each([
+    ['the form is saved with only a new name', { ...form, name: 'Spring in Lisbon' }],
+    ['only the notes are sent', { notes: 'Bring a hat' }],
+  ])('keeps it when %s', async (_what, body) => {
+    const data = await saved(body);
+
+    expect(data).not.toHaveProperty('weather_data');
+    expect(data).not.toHaveProperty('weather_updated_at');
+  });
+
+  it("answers 404 for somebody else's trip and writes nothing", async () => {
+    prisma.trip.findFirst.mockResolvedValue(null);
+
+    const res = await request(app).patch('/5').set(...authHeader({ id: 'other' })).send({ destination: 'Porto' });
+
+    expect(res.status).toBe(404);
+    expect(prisma.trip.findFirst.mock.calls[0][0].where).toEqual({ id: 5, user_id: 'other' });
+    expect(prisma.trip.update).not.toHaveBeenCalled();
   });
 });
