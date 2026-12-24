@@ -378,3 +378,96 @@ describe('PATCH /travel/trips/:id and the stored forecast (THO-1320)', () => {
     expect(prisma.trip.update).not.toHaveBeenCalled();
   });
 });
+
+describe('a trip edited while its forecast is being fetched (THO-1324)', () => {
+  const sysTho1324 = () => authHeader({ id: 'sys', role: 'SYSTEM' });
+  const day = (s) => new Date(`${s}T00:00:00.000Z`);
+  const oldForecast = { location: 'Lisbon, Portugal', days: [{ date: '2025-03-01' }] };
+
+  // One finished trip behind both routes and the edit, matching updateMany's where on
+  // every key it is given, as the database would.
+  function storedTripTho1324() {
+    const row = {
+      id: 5, destination: 'Lisbon', start_date: day('2025-03-01'), end_date: day('2025-03-05'),
+      weather_data: null, weather_updated_at: null,
+    };
+    const value = (v) => (v instanceof Date ? v.getTime() : v);
+    prisma.trip.findMany = vi.fn(async ({ select }) => (
+      row.weather_data ? [] : [Object.fromEntries(Object.keys(select).map((k) => [k, row[k]]))]
+    ));
+    prisma.trip.findFirst.mockImplementation(async () => ({ ...row }));
+    prisma.trip.update.mockImplementation(async ({ data }) => {
+      Object.assign(row, data);
+      if (row.weather_data === Prisma.DbNull) row.weather_data = null;
+      return { ...row };
+    });
+    prisma.trip.updateMany = vi.fn(async ({ where, data }) => {
+      if (!Object.entries(where).every(([k, v]) => value(row[k]) === value(v))) return { count: 0 };
+      Object.assign(row, data);
+      return { count: 1 };
+    });
+    prisma.$transaction = (ops) => Promise.all(ops);
+    return row;
+  }
+
+  const pending = async () => (await request(app).get('/weather-pending').set(...sysTho1324())).body;
+  const store = (body) => request(app).patch('/weather/bulk').set(...sysTho1324()).send(body);
+
+  it.each([
+    ['place', { destination: 'Porto' }],
+    ['first day', { start_date: '2025-03-02' }],
+    ['last day', { end_date: '2025-03-06' }],
+  ])('does not get the forecast for its old %s, and stays due', async (_what, edit) => {
+    const row = storedTripTho1324();
+    const [asked] = await pending();
+    expect((await request(app).patch('/5').set(...authHeader()).send(edit)).status).toBe(200);
+
+    const res = await store([{ ...asked, weather_data: oldForecast }]);
+
+    expect(res.body).toEqual({ ok: true, updated: 0, skipped: 1 });
+    expect(row.weather_data).toBeNull();
+    expect(await pending()).toHaveLength(1);
+  });
+
+  it('gets it when only its name changed', async () => {
+    const row = storedTripTho1324();
+    const [asked] = await pending();
+    await request(app).patch('/5').set(...authHeader()).send({ name: 'Spring' });
+
+    const res = await store([{ ...asked, weather_data: oldForecast }]);
+
+    expect(res.body).toEqual({ ok: true, updated: 1, skipped: 0 });
+    expect(row.weather_data).toEqual(oldForecast);
+  });
+
+  it('still stores a forecast from a sync that does not say what it was for', async () => {
+    const row = storedTripTho1324();
+
+    const res = await store([{ id: 5, weather_data: oldForecast }]);
+
+    expect(res.body).toEqual({ ok: true, updated: 1, skipped: 0 });
+    expect(row.weather_data).toEqual(oldForecast);
+  });
+
+  it('matches every entry on its own place and days past the first chunk', async () => {
+    prisma.trip.updateMany = vi.fn(async () => ({ count: 1 }));
+    prisma.$transaction = (ops) => Promise.all(ops);
+    const entries = Array.from({ length: 30 }, (_, i) => ({
+      id: i + 1, destination: `City ${i + 1}`, start_date: '2025-03-01', end_date: '2025-03-05', weather_data: oldForecast,
+    }));
+
+    await store(entries);
+
+    const wheres = prisma.trip.updateMany.mock.calls.map(([{ where }]) => where);
+    expect(wheres.map((w) => [w.id, w.destination])).toEqual(entries.map((e) => [e.id, e.destination]));
+  });
+
+  it('stores nothing when one entry says only half of it', async () => {
+    prisma.trip.updateMany = vi.fn(async () => ({ count: 1 }));
+
+    const res = await store([{ id: 4, weather_data: oldForecast }, { id: 5, destination: 'Lisbon', weather_data: oldForecast }]);
+
+    expect(res.status).toBe(400);
+    expect(prisma.trip.updateMany).not.toHaveBeenCalled();
+  });
+});

@@ -10,7 +10,7 @@ const prisma = require("../../prisma/client");
 const { fail, error: sendError, paginate, sendList } = require("../../utils/apiResponse");
 const { sumCounts } = require("../../utils/bulkCounts");
 const { normaliseTripInput } = require("../../utils/travel/tripInput");
-const { FORECAST_FIELDS, changesForecast } = require("../../utils/travel/tripWeather");
+const { FORECAST_FIELDS, changesForecast, forecastedFor } = require("../../utils/travel/tripWeather");
 const { TRIP_ITEM_BAG_SELECT, bagsOfTripItems } = require("../../utils/travel/tripBags");
 const { recomputeGearReviewStatus } = require("../../utils/reviewStatus");
 
@@ -75,7 +75,7 @@ const BULK_CHUNK = 25;
 
 // PATCH /travel/trips/weather/bulk — store weather blobs from Python cron (SYSTEM only)
 router.patch("/weather/bulk", roleCheck(["SYSTEM"]), async (req, res) => {
-  const updates = req.body; // [{ id, weather_data }]
+  const updates = req.body; // [{ id, weather_data, destination?, start_date?, end_date? }]
   if (!Array.isArray(updates) || updates.length === 0) {
     return res.status(400).json({ error: "Expected non-empty array of { id, weather_data }" });
   }
@@ -85,20 +85,25 @@ router.patch("/weather/bulk", roleCheck(["SYSTEM"]), async (req, res) => {
   if (!updates.every((u) => u && Number.isInteger(u.id))) {
     return res.status(400).json({ error: "Every entry needs an integer id" });
   }
+  const targets = updates.map(forecastedFor);
+  const malformed = targets.find((target) => target.error);
+  if (malformed) return res.status(400).json({ error: malformed.error });
 
   // updateMany, so a trip deleted since weather-pending was read is skipped
   // rather than failing everything after it: the sync spends minutes on
   // Open-Meteo between that read and this PATCH, and `update` throws P2025 for
-  // a missing id, which rolled back the whole chunk and stopped the loop.
+  // a missing id, which rolled back the whole chunk and stopped the loop. A trip
+  // whose place or days changed in those minutes is skipped the same way, and
+  // stays due: the edit already cleared its forecast (THO-1324).
   const now = new Date();
   let updated = 0;
   try {
     for (let i = 0; i < updates.length; i += BULK_CHUNK) {
       const chunk = updates.slice(i, i + BULK_CHUNK);
       const results = await prisma.$transaction(
-        chunk.map(({ id, weather_data }) =>
+        chunk.map(({ id, weather_data }, j) =>
           prisma.trip.updateMany({
-            where: { id },
+            where: { id, ...targets[i + j].where },
             data: { weather_data, weather_updated_at: now },
           })
         )
