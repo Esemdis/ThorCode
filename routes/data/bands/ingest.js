@@ -288,7 +288,8 @@ router.post(
                 if (cityId !== existingByEventId.city_id) {
                   const place = {
                     city: cityName, country: concert.country, city_id: cityId,
-                    ...(concert.reachable != null && { reachable: concert.reachable }),
+                    // As an insert writes it: the old city's answer says nothing about this one.
+                    reachable: concert.reachable ?? null,
                   };
                   Object.assign(moved, place);
                   Object.assign(concertFieldUpdate, place);

@@ -527,6 +527,21 @@ describe('POST /bulk', () => {
       expect(prisma.$queryRaw.mock.calls.at(-1)[3]).toBe(9);
     });
 
+    it('names the new place in the sold-out notice of a show moved abroad, as the stored city spells it (THO-1319)', async () => {
+      prisma.concert.findUnique.mockResolvedValue(stored({ reachable: 'true' }));
+      const copenhagen = { id: 12, name: 'Copenhagen', country: 'DK', latitude: 55.6761, longitude: 12.5683 };
+      prisma.city.findMany.mockResolvedValue([copenhagen]);
+      prisma.city.upsert.mockResolvedValue(copenhagen);
+
+      const res = await ingest(again({
+        city: 'København', country: 'DK', venue: 'Vega', latitude: '55.6683', longitude: '12.5440', sold_out: true, reachable: undefined,
+      }));
+
+      // The old city's reachable does not follow the show.
+      expect(written()[0]).toMatchObject({ city: 'Copenhagen', country: 'DK', city_id: 12, reachable: null });
+      expect(res.body.newlySoldOut).toMatchObject([{ concertId: 55, city: 'Copenhagen', country: 'DK' }]);
+    });
+
     it('leaves the city alone when the new venue is in the same one (THO-1319)', async () => {
       prisma.concert.findUnique.mockResolvedValue(stored());
 
