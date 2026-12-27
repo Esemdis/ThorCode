@@ -144,6 +144,7 @@ describe('cacheWarning', () => {
     ]);
     expect(said).toContain('/media/cache/thumbs (EACCES; breaks new photo thumbnails)');
     expect(said).toContain('/media/cache/public (EROFS; breaks share links)');
+    expect(said).toMatch(/then restart/);
   });
 });
 
