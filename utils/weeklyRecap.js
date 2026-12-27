@@ -19,6 +19,7 @@ const { buildRecapEmbed } = require("./discordEmbeds");
 // Through the module, so a test can stand in for Last.fm.
 const lastfm = require("./lastfm");
 const { canonicalBandName } = require("./lineupNames");
+const { deduplicateConcerts } = require("./concertDedup");
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
@@ -202,15 +203,29 @@ async function relatedNames(bands) {
   return names;
 }
 
+// What deduplicateConcerts reads to tell that two rows are one night, beyond
+// what a recap shows (THO-1362).
+const FOLD_FIELDS = { source: true, sources: true, metadata: true, latitude: true, longitude: true };
+
+/**
+ * A week's rows as the shows they are: only those added ahead of time, and one
+ * night stored as two rows counted once, as the map and the Updates feed do.
+ */
+function showsAdded(rows) {
+  return deduplicateConcerts(rows.filter(addedAhead).map((c) => ({
+    ...c, participating_bands: c.bands.map((b) => b.band_rel),
+  })));
+}
+
 /**
  * The week's new shows by bands Last.fm calls similar to the wishlist's, in the
  * cities the user watches (a city subscription with no band). Same week and
- * "added" rules as the recap proper; shows already in it, and bands already on
- * the wishlist, are left out.
+ * "added" rules as the recap proper; shows already in it, under this row or
+ * another one of the same night, and bands already on the wishlist, are left out.
  *
  * @returns {Promise<{total: number, cities: Array}|null>} null when there is nothing to show
  */
-async function similarNearYou(bandRefs, userId, bounds) {
+async function similarNearYou(bandRefs, userId, bounds, recapShows) {
   if (!process.env.LASTFM_API_KEY || bandRefs.length === 0) return null;
   const watched = await prisma.notificationSubscription.findMany({
     where: { user_id: userId, band_id: null, city_id: { not: null } },
@@ -228,7 +243,7 @@ async function similarNearYou(bandRefs, userId, bounds) {
     },
     select: {
       id: true, name: true, venue: true, festival: true, url: true, city: true, country: true,
-      concert_date: true, created_at: true,
+      concert_date: true, created_at: true, ...FOLD_FIELDS,
       bands: { select: { band_rel: { select: { id: true, name: true } } } },
     },
   });
@@ -237,8 +252,9 @@ async function similarNearYou(bandRefs, userId, bounds) {
   const related = await relatedNames(await prisma.band.findMany({
     where: { id: { in: bandIds } }, select: { id: true, name: true, MBID: true },
   }));
-  const concerts = rows.filter(addedAhead).flatMap((c) => {
-    const similar = c.bands.map((b) => b.band_rel).filter((b) => related.has(canonicalBandName(b.name)));
+  const inRecap = (c) => recapShows.some((show) => deduplicateConcerts([show, c]).length === 1);
+  const concerts = showsAdded(rows).filter((c) => !inRecap(c)).flatMap((c) => {
+    const similar = c.participating_bands.filter((b) => related.has(canonicalBandName(b.name)));
     return similar.length === 0 ? [] : [{ ...c, participating_bands: similar }];
   });
   if (concerts.length === 0) return null;
@@ -275,6 +291,7 @@ async function weeklyRecap(bandRefs, { now = new Date(), timeZone, weeksAgo = 0,
       country: true,
       concert_date: true,
       created_at: true,
+      ...FOLD_FIELDS,
       bands: {
         where: { band: { in: bandIds } },
         select: { band_rel: { select: { id: true, name: true } } },
@@ -282,7 +299,8 @@ async function weeklyRecap(bandRefs, { now = new Date(), timeZone, weeksAgo = 0,
     },
   });
 
-  const concerts = rows.filter(addedAhead).map((c) => ({
+  const shows = showsAdded(rows);
+  const concerts = shows.map((c) => ({
     id: c.id,
     name: c.name,
     venue: c.venue,
@@ -291,12 +309,12 @@ async function weeklyRecap(bandRefs, { now = new Date(), timeZone, weeksAgo = 0,
     city: c.city,
     country: c.country,
     concert_date: c.concert_date,
-    participating_bands: c.bands.map((b) => ({
-      id: b.band_rel.id, name: b.band_rel.name, tier: tiers.get(b.band_rel.id),
+    participating_bands: c.participating_bands.map((b) => ({
+      id: b.id, name: b.name, tier: tiers.get(b.id),
     })),
   }));
 
-  const similar = similarFor ? await similarNearYou(bandRefs, similarFor, bounds) : null;
+  const similar = similarFor ? await similarNearYou(bandRefs, similarFor, bounds, shows) : null;
   return { ...bounds, time_zone: timeZone, ...summarizeWeek(concerts), ...(similar && { similar }) };
 }
 

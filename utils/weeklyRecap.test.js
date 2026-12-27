@@ -341,3 +341,82 @@ describe('similar bands near you', () => {
     expect(await sendWeeklyRecaps(new Date('2026-10-05T09:00:00Z'))).toEqual({ sent: 0, failed: 0, quiet: 1 });
   });
 });
+
+describe('a night stored as two rows (THO-1362)', () => {
+  const NOW_1362 = new Date('2026-12-27T12:00:00Z');
+  const ref = (id, name) => ({ band_rel: { id, name } });
+  const manchesterNight = (id, bands, over = {}) => ({
+    id, name: 'Northlane', venue: `Room ${id}`, city: 'Manchester', country: 'GB', latitude: '53.474', longitude: '-2.241',
+    source: 'bandsintown', metadata: null, festival: false, url: null,
+    concert_date: new Date('2027-04-22T19:00:00Z'), created_at: new Date('2026-12-22T10:00:00Z'), bands, ...over,
+  });
+  const vana = ref(2, 'Vana');
+  const northlane = ref(1, 'Northlane');
+  const refs = [{ band_id: 1, tier: 'LIKE' }, { band_id: 2, tier: 'LOVE' }];
+
+  it('counts once, for every band on either row', async () => {
+    prisma.concert.findMany.mockResolvedValue([manchesterNight(1, [vana]), manchesterNight(2, [northlane])]);
+
+    const recap = await weeklyRecap(refs, { now: NOW_1362, timeZone: 'UTC' });
+
+    expect(recap.total).toBe(1);
+    expect(recap.cities[0]).toMatchObject({ city: 'Manchester', count: 1 });
+    expect(recap.bands.map((b) => [b.name, b.tier, b.count])).toEqual([['Northlane', 'LIKE', 1], ['Vana', 'LOVE', 1]]);
+    // What the fold goes by has to be read, or it finds nothing.
+    expect(prisma.concert.findMany.mock.calls[0][0].select)
+      .toMatchObject({ metadata: true, source: true, sources: true, latitude: true, longitude: true });
+  });
+
+  it('still counts two nights, and two shows in one city on one night', async () => {
+    prisma.concert.findMany.mockResolvedValue([
+      manchesterNight(1, [northlane]),
+      manchesterNight(2, [northlane], { concert_date: new Date('2027-04-23T19:00:00Z') }),
+      manchesterNight(3, [vana], { name: 'Vana' }),
+    ]);
+
+    expect((await weeklyRecap(refs, { now: NOW_1362, timeZone: 'UTC' })).total).toBe(3);
+  });
+
+  it('counts two nights in one room when one site listed both', async () => {
+    const room = { venue: 'Academy' };
+    prisma.concert.findMany.mockResolvedValue([
+      manchesterNight(1, [northlane], { ...room, source: 'songkick', sources: ['songkick', 'bandsintown'] }),
+      manchesterNight(2, [northlane], { ...room, sources: ['bandsintown'], concert_date: new Date('2027-04-23T19:00:00Z') }),
+    ]);
+
+    expect((await weeklyRecap(refs, { now: NOW_1362, timeZone: 'UTC' })).total).toBe(2);
+  });
+
+  const watchingACity = (related) => {
+    process.env.LASTFM_API_KEY = 'k';
+    prisma.notificationSubscription.findMany.mockResolvedValue([{ city_id: 7 }]);
+    prisma.band.findMany.mockResolvedValue([{ id: 9, name: 'Ghost', MBID: null }]);
+    vi.spyOn(lastfm, 'getRelated').mockResolvedValue({ related: related.map((name) => ({ name })) });
+  };
+
+  it('is not in the similar section when the recap already has it under its other row', async () => {
+    watchingACity(['Vana']);
+    prisma.concert.findMany.mockResolvedValueOnce([manchesterNight(1, [northlane], { metadata: '["Northlane","Vana"]' })])
+      .mockResolvedValueOnce([
+        manchesterNight(2, [vana], { name: 'Vana @ Room 2' }),
+        manchesterNight(3, [vana], { name: 'Vana', concert_date: new Date('2027-05-22T19:00:00Z') }),
+      ]);
+
+    const recap = await weeklyRecap([refs[0]], { now: NOW_1362, timeZone: 'UTC', similarFor: 'user-1' });
+
+    expect(recap.total).toBe(1);
+    expect(recap.similar.cities[0].concerts.map((c) => c.id)).toEqual([3]);
+  });
+
+  it("counts once in the similar bands' section too", async () => {
+    watchingACity(['Northlane', 'Vana']);
+    prisma.concert.findMany.mockResolvedValueOnce([])
+      .mockResolvedValueOnce([manchesterNight(1, [vana]), manchesterNight(2, [northlane])]);
+
+    const recap = await weeklyRecap([{ band_id: 9, tier: 'LOVE' }], { now: NOW_1362, timeZone: 'UTC', similarFor: 'user-1' });
+
+    expect(recap.similar.total).toBe(1);
+    expect(prisma.concert.findMany.mock.calls[1][0].select)
+      .toMatchObject({ metadata: true, source: true, sources: true, latitude: true, longitude: true });
+  });
+});
