@@ -232,6 +232,10 @@ chown -R 99:100 /mnt/user/concert-media <doppler-host-dir>
 Run the check again after the first deploy of the non-root image: until then the
 old container keeps creating files as root.
 
+A cache folder still owned by root shows up as public share links answering 500
+while photographs still load. The API logs `[media] cannot write to …` at startup
+when it finds one.
+
 The rendition container writes into the same folders, so give it `--user 99:100`
 too. Otherwise it may be unable to write renditions into existing show folders,
 and the API cannot move or delete files in the folders it creates.

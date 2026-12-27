@@ -1,8 +1,12 @@
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import {
+  describe, it, expect, beforeEach, afterEach, vi,
+} from 'vitest';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { archiveStatus, archiveWarning } from './mediaHealth.js';
+import {
+  archiveStatus, archiveWarning, unwritableCaches, cacheWarning,
+} from './mediaHealth.js';
 
 const ORIGINAL_ROOT = process.env.MEDIA_ROOT;
 
@@ -74,5 +78,53 @@ describe('archiveWarning', () => {
   it('says so plainly when MEDIA_ROOT was never set', () => {
     expect(archiveWarning({ root: null, readable: false, reason: 'unconfigured' }))
       .toMatch(/MEDIA_ROOT is not set/);
+  });
+});
+
+describe('unwritableCaches', () => {
+  // Answered by a stub rather than chmod: root ignores permission bits, and CI
+  // or a container may well run this as root.
+  const denyWritesTo = (denied) => {
+    const realAccess = fs.access;
+    return vi.spyOn(fs, 'access').mockImplementation(async (p, mode) => {
+      await realAccess(p);
+      if (p === denied && mode & fs.constants.W_OK) {
+        throw Object.assign(new Error('permission denied'), { code: 'EACCES' });
+      }
+    });
+  };
+
+  beforeEach(() => { process.env.MEDIA_ROOT = tmp; });
+  afterEach(() => { vi.restoreAllMocks(); });
+
+  it('finds nothing wrong when the caches can be written, or can still be made', async () => {
+    await fs.mkdir(path.join(tmp, 'cache', 'thumbs'), { recursive: true });
+    expect(await unwritableCaches()).toEqual([]);
+  });
+
+  it('names a cache folder it may not write to', async () => {
+    const dir = path.join(tmp, 'cache', 'public');
+    await fs.mkdir(dir, { recursive: true });
+    denyWritesTo(dir);
+    expect(await unwritableCaches()).toEqual([{ dir, reason: 'EACCES' }]);
+  });
+
+  it('names the locked parent once when the caches under it do not exist yet', async () => {
+    const dir = path.join(tmp, 'cache');
+    await fs.mkdir(dir);
+    denyWritesTo(dir);
+    expect(await unwritableCaches()).toEqual([{ dir, reason: 'EACCES' }]);
+  });
+});
+
+describe('cacheWarning', () => {
+  it('stays quiet when every cache can be written', () => {
+    expect(cacheWarning([])).toBeNull();
+  });
+
+  it('names the folder and what breaks', () => {
+    const said = cacheWarning([{ dir: '/media/cache/public', reason: 'EACCES' }]);
+    expect(said).toContain('/media/cache/public (EACCES)');
+    expect(said).toMatch(/share links/);
   });
 });

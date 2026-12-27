@@ -17,7 +17,10 @@
  */
 
 const fs = require('node:fs/promises');
-const { archiveRoot } = require('./mediaPaths');
+const path = require('node:path');
+const {
+  archiveRoot, thumbCacheRoot, clipCacheRoot, publicCacheRoot,
+} = require('./mediaPaths');
 
 /**
  * @returns {Promise<{root: string|null, readable: boolean, entries: number|null,
@@ -78,4 +81,49 @@ function archiveWarning({ root, readable, reason }) {
     + ' and video will 404 until it is back.';
 }
 
-module.exports = { archiveStatus, archiveWarning };
+/**
+ * The cache folders this process cannot write to, as `{ dir, reason }`.
+ *
+ * The archive being readable says nothing about them. When the container went
+ * from root to 99:100 (THO-1017), a cache folder root had made stayed readable,
+ * so photographs kept loading, while a public share link, which writes a
+ * scrubbed copy on first opening, could only answer 500.
+ *
+ * A folder that is not there yet is made on first use, so what counts then is
+ * whether its nearest existing parent can be written to. Only the folders are
+ * asked, not the files in them: the runbook's `find` is the full check.
+ */
+async function unwritableCaches() {
+  const blocked = [];
+  for (const wanted of [thumbCacheRoot(), clipCacheRoot(), publicCacheRoot()]) {
+    let dir = wanted;
+    for (;;) {
+      try {
+        await fs.access(dir, fs.constants.W_OK | fs.constants.X_OK);
+        break;
+      } catch (err) {
+        if (err.code === 'ENOENT' && path.dirname(dir) !== dir) {
+          dir = path.dirname(dir);
+          continue;
+        }
+        // Three missing caches under one locked parent are one problem.
+        if (!blocked.some((b) => b.dir === dir)) blocked.push({ dir, reason: err.code || 'unknown' });
+        break;
+      }
+    }
+  }
+  return blocked;
+}
+
+/** One line for the startup log, or null when every cache can be written. */
+function cacheWarning(blocked) {
+  if (!blocked.length) return null;
+  const where = blocked.map(({ dir, reason }) => `${dir} (${reason})`).join(', ');
+  return `[media] cannot write to ${where}: public share links, shared moments and new`
+    + ' thumbnails will fail with a 500. Check who owns the media share;'
+    + ' see "The Unraid container template" in docs/concert-media-runbook.md.';
+}
+
+module.exports = {
+  archiveStatus, archiveWarning, unwritableCaches, cacheWarning,
+};
