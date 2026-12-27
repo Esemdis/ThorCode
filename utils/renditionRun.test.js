@@ -75,6 +75,19 @@ describe('runChild (THO-1101)', () => {
     await expect(runChild(bin, argv)).rejects.toThrow(/exited 1: why \/ again$/);
   });
 
+  it('keeps the reason in front of a flood, and joins no two halves into a line', async () => {
+    const [bin, argv] = nodeTho1101(
+      'console.error("the reason\\n" + "first of a pair\\nsecond of a pair\\n".repeat(5000)); process.exitCode = 1',
+    );
+    await expect(runChild(bin, argv)).rejects
+      .toThrow(/exited 1: the reason \/ first of a pair \/ second of a pair$/);
+  });
+
+  it('keeps the end of a last line too long to keep whole', async () => {
+    const [bin, argv] = nodeTho1101('console.error("start\\n" + "x".repeat(20000) + " the end"); process.exitCode = 1');
+    await expect(runChild(bin, argv)).rejects.toThrow(/x the end$/);
+  });
+
   it('keeps the error that ended it behind a flood of warnings', async () => {
     const [bin, argv] = nodeTho1101(
       'for (let i = 0; i < 5000; i++) console.error("warning " + i); console.error("the error"); process.exitCode = 1',

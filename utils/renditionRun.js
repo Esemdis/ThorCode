@@ -41,6 +41,33 @@ function lastLines(text) {
 }
 
 /**
+ * Both ends of a stream of text, the middle dropped once it outgrows them.
+ *
+ * Whole lines only where something was dropped: the halves of two lines joined
+ * at the cut would read as a line the child never printed.
+ */
+function keepEnds(size) {
+  let head = '';
+  let tail = '';
+  let dropped = false;
+  return {
+    add(text) {
+      const room = size - head.length;
+      head += text.slice(0, room);
+      const rest = tail + text.slice(room);
+      if (rest.length > size) dropped = true;
+      tail = rest.slice(-size);
+    },
+    text() {
+      if (!dropped) return head + tail;
+      const whole = tail.slice(tail.indexOf('\n') + 1);
+      // A last line longer than the tail is all there is of the end.
+      return head.slice(0, head.lastIndexOf('\n') + 1) + (whole || tail);
+    },
+  };
+}
+
+/**
  * Run a child process, resolving with its stdout. Rejects with its stderr, or
  * with "timed out after N min" when it ran past `timeoutMs`.
  *
@@ -61,7 +88,7 @@ function runChild(bin, argv, {
     const child = spawn(bin, argv, { stdio: ['ignore', wantStdout ? 'pipe' : 'ignore', 'pipe'] });
     onChild(child);
     let out = '';
-    let stderr = '';
+    const stderr = keepEnds(STDERR_KEEP);
     let timedOut = false;
     let limitTimer = null;
     let killTimer = null;
@@ -86,13 +113,7 @@ function runChild(bin, argv, {
     // Bounded, since a failing encode can produce megabytes of the same line,
     // but both ends are kept: ffmpeg logs warnings as well, and enough of them
     // up front would otherwise crowd out the error that ended it.
-    let stderrTail = '';
-    child.stderr.on('data', (d) => {
-      const text = d.toString();
-      const room = Math.max(0, STDERR_KEEP - stderr.length);
-      stderr += text.slice(0, room);
-      stderrTail = (stderrTail + text.slice(room)).slice(-STDERR_KEEP);
-    });
+    child.stderr.on('data', (d) => stderr.add(d.toString()));
     child.on('error', (err) => { clearTimers(); onChild(null); reject(err); });
     child.on('close', (code, signal) => {
       clearTimers();
@@ -104,7 +125,7 @@ function runChild(bin, argv, {
       if (code === 0) return resolve(out);
       return reject(new Error(signal
         ? `${name} killed by ${signal}`
-        : `${name} exited ${code}: ${lastLines(stderr + stderrTail) || 'no output'}`));
+        : `${name} exited ${code}: ${lastLines(stderr.text()) || 'no output'}`));
     });
   });
 }
