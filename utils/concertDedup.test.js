@@ -1332,6 +1332,7 @@ describe('checkDuplicateConcert and one night linked to different acts (THO-1361
       ['Hellfest', ['Hellfest Grounds', 'Hellfest Grounds']], ['Graspop', ['Graspop Metal Meeting', 'Graspop Metal Meeting']],
       ['Resurrection Fest', ['Resurrection Fest', 'Resurrection Fest']], ['Wacken Open Air', ['Festivalgelände', 'Festivalgelände']],
       ['Manchester Metal Weekend', ['Main Stage', 'Main Stage']],
+      ['Center Stage Weekender', ['Main Stage', 'Main Stage']], ['Copenhell', ['Copenhell Festivalplads', 'Copenhell Festivalplads']],
     ]) {
       expect(await pairTho1361(
         northlaneAt({ title: `Northlane @ ${event}`, venue: venues[0] }), opethAt({ title: `Opeth @ ${event}`, venue: venues[1], day: 23 }),
