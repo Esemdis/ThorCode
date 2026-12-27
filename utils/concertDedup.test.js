@@ -1068,4 +1068,29 @@ describe('deduplicateConcerts and one night linked to different acts (THO-1359)'
       }
     }
   });
+
+  it('still folds the days of a festival that one source lists', () => {
+    const day = (id, date) => ({ ...theRest, id, name: 'Big Fest', festival: true, source: 'bandsintown', concert_date: date });
+    expect(deduplicateConcerts([
+      day(1, '2027-06-18T12:00:00Z'), day(2, '2027-06-19T12:00:00Z'), day(3, '2027-06-20T12:00:00Z'),
+    ])).toHaveLength(1);
+  });
+
+  it('does not join two nights through a listing that could be either', () => {
+    const played = (id, day, source) => ({ ...theRest, id, source, concert_date: `2027-04-${day}T19:00:00Z` });
+    const kept = deduplicateConcerts([played(1, 22, 'bandsintown'), played(2, 24, 'bandsintown'), played(3, 23, 'songkick')]);
+
+    expect(kept.map((c) => c.id)).toEqual([1, 2]);
+  });
+
+  it('folds two rows with nothing in common once a third shows they are one night', () => {
+    const [merged, ...others] = deduplicateConcerts([
+      { ...vanaOnly, name: 'Vana' },
+      { ...theRest, name: 'Metal Night', participating_bands: [{ id: 3, name: 'Cenobia' }], metadata: '["Northlane","Cenobia"]' },
+      { ...vanaOnly, id: 3, venue: 'Gorilla' },
+    ]);
+
+    expect(others).toEqual([]);
+    expect(merged.participating_bands.map((b) => b.name)).toEqual(['Vana', 'Cenobia']);
+  });
 });

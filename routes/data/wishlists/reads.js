@@ -590,6 +590,9 @@ router.get(
                   sold_out: true,
                   festival: true,
                   source: true,
+                  // Every site that listed it: one that lists two nights of a
+                  // run keeps them from being folded into one (THO-1359).
+                  sources: true,
                   url: true,
                   weather: true,
                   reachable: true,
@@ -658,6 +661,7 @@ router.get(
               sold_out: concert.sold_out,
               festival: concert.festival,
               source: concert.source,
+              sources: concert.sources,
               url: concert.url,
               weather: concert.weather,
               reachable: concert.reachable ?? null,

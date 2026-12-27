@@ -403,6 +403,18 @@ describe('GET /wishlists/:id setlist placement', () => {
     expect(res.body.bands[0]).toMatchObject({ id: 1, setlist: SETLIST });
   });
 
+  it('keeps a second night in one room that one of its sources lists too (THO-1359)', async () => {
+    const firstNight = concert(10, '2026-09-10');
+    const secondNight = concert(11, '2026-09-11');
+    Object.assign(firstNight.concert_rel, { name: 'Opeth', sources: ['songkick', 'bandsintown'] });
+    Object.assign(secondNight.concert_rel, { name: 'Opeth', source: 'bandsintown', sources: ['bandsintown'] });
+    setlistPlacementBandsTho965([{ id: 1, name: 'Opeth', concerts: [firstNight, secondNight] }]);
+
+    const res = await request(app).get('/wishlists/7').set(...authHeader({ id: 'user-1' }));
+
+    expect(res.body.concerts.map((c) => c.id).sort()).toEqual([10, 11]);
+  });
+
   it('omits setlists for bands with no concerts in the response', async () => {
     // Sending every wishlist band's setlist regardless made a narrow date range
     // worse than before the dedup: on live data a one-week window was 122KB, of

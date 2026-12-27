@@ -419,4 +419,46 @@ describe('groupConcertsByBand and one tour whose dates list different bills (THO
       night(2, '2027-04-22', [vana, cenobia], { name: 'Club Night' }),
     ])).toHaveLength(2);
   });
+
+  it('joins dates sharing a title that no lineup lists', () => {
+    for (const name of ['EU/UK 2027', 'Architects', 'Architects @ Hall']) {
+      const titled = (id, date, bands) => night(id, date, bands, { name: name.endsWith('Hall') ? `${name} ${id}` : name });
+      expect(groupConcertsByBand([
+        titled(1, '2027-04-21', [northlane, vana, cenobia]),
+        titled(2, '2027-04-22', [northlane, vana]),
+        titled(3, '2027-04-24', [vana, cenobia]),
+      ])).toHaveLength(1);
+    }
+  });
+
+  it('reads the headliner out of a tour title on a date linked only to a support', () => {
+    const name = 'Northlane: EU/UK 2027';
+    expect(groupConcertsByBand([
+      night(1, '2027-04-05', [northlane, vana, cenobia], { name }),
+      night(2, '2027-04-21', [cenobia], { name }),
+      night(3, '2027-04-23', [vana], { name }),
+    ])).toHaveLength(1);
+  });
+
+  it('does not read a band out of the middle of a word', () => {
+    const hell = band(8, 'Hell');
+    expect(groupConcertsByBand([
+      night(1, '2027-04-21', [hell, vana], { name: 'Hell' }),
+      night(2, '2027-04-23', [vana], { name: 'Hellraiser Weekender' }),
+    ])).toHaveLength(2);
+  });
+
+  it("does not let a support's own listing, or an untitled one, join two headliners' tours", () => {
+    for (const name of ['Vana @ Koko', null]) {
+      const groups = groupConcertsByBand([
+        night(1, '2027-04-21', [northlane, vana, cenobia]),
+        night(2, '2027-04-23', [vana, cenobia], { name }),
+        ...['2027-05-05', '2027-05-07'].map((date, i) => night(3 + i, date, [vana, cenobia], {
+          name: 'Architects', metadata: '["Architects","Vana","Cenobia"]',
+        })),
+      ]);
+
+      expect(groups.map((g) => g.concerts.map((c) => c.id)).sort()).toEqual([[1, 2], [3, 4]]);
+    }
+  });
 });

@@ -29,6 +29,9 @@ const TOUR_GAP_DAYS = 30;
 // and who shares a festival's bill says nothing about who tours together.
 const MAX_TOUR_BILL = 6;
 
+// How far into a title a band's name is looked for.
+const MAX_ACT_WORDS = 12;
+
 const DEFAULT_MAX_GROUPS = 30;
 const DEFAULT_MAX_CONCERTS_PER_GROUP = 50;
 
@@ -40,16 +43,19 @@ function titleNames(concert) {
 }
 
 /**
- * The act a concert is titled after: one of `knownActs`, or an act on its own
- * bill that the title opens with ("Northlane - Mirror Tour"). A title that is
- * neither comes back as it is, since it may be a headliner no lineup lists.
- * Null for no title.
+ * The act a concert is titled after: the longest run of words the title opens
+ * with that is one of `knownActs`, so "Northlane - Mirror Tour" is Northlane.
+ * Word by word, so the band Hell does not make Hellfest its show. A title that
+ * opens with none comes back as it is, since it may be a headliner no lineup
+ * lists. Null for no title.
  */
-function titledAfter(concert, bill, knownActs) {
-  const names = titleNames(concert);
-  return names.find((name) => knownActs.has(name))
-    ?? [...bill].filter((act) => knownActs.has(act) && names[0]?.startsWith(act)).sort((a, b) => b.length - a.length)[0]
-    ?? names.at(-1) ?? null;
+function titledAfter(concert, knownActs) {
+  const words = (concert.name ?? '').split(/\s+/).filter(Boolean).slice(0, MAX_ACT_WORDS);
+  for (let count = words.length; count > 0; count--) {
+    const act = canonicalBandName(words.slice(0, count).join(' '));
+    if (knownActs.has(act)) return act;
+  }
+  return titleNames(concert).at(-1) ?? null;
 }
 
 /** The act most of a tour's dates are titled after, or null when none leads. */
@@ -93,23 +99,37 @@ function splitIntoTours(concerts) {
   const actsOn = new Map();
   for (const [concert, bill] of bills) {
     if (concert.festival || !concert.concert_date || bill.size > MAX_TOUR_BILL) continue;
-    const title = titledAfter(concert, bill, knownActs);
+    const title = titledAfter(concert, knownActs);
     titles.set(concert, title);
     actsOn.set(concert, [...new Set([...bill, title])].filter((act) => knownActs.has(act)).sort());
   }
 
-  const tourOf = new Map(concerts.map((c) => [c, [c]]));
+  // Each tour with its dates, the acts on them, and which of those acts one is
+  // titled after.
+  const tourOf = new Map(concerts.map((c) => {
+    const acts = new Set(actsOn.get(c));
+    return [c, { dates: [c], acts, headliners: new Set([titles.get(c)].filter((title) => acts.has(title))) }];
+  }));
   const join = (a, b) => {
     const [into, from] = [tourOf.get(a), tourOf.get(b)];
     if (into === from) return;
-    for (const date of from) { into.push(date); tourOf.set(date, into); }
+    for (const date of from.dates) { into.dates.push(date); tourOf.set(date, into); }
+    for (const act of from.acts) into.acts.add(act);
+    for (const act of from.headliners) into.headliners.add(act);
+  };
+  const strangers = (headliners, acts) => [...headliners].some((act) => !acts.has(act));
+  // Asked of the tours and not only of the two dates: one titled after a
+  // support, or after nobody, fits either headliner and would join them.
+  const rivalTours = (a, b) => {
+    const [tourA, tourB] = [tourOf.get(a), tourOf.get(b)];
+    return strangers(tourA.headliners, tourB.acts) && strangers(tourB.headliners, tourA.acts);
   };
   const playedAt = new Map(concerts.map((c) => [c, new Date(c.concert_date).getTime()]));
   const gap = (a, b) => Math.abs(playedAt.get(a) - playedAt.get(b));
 
   const rivalTitles = (a, b) => {
     const [titleA, titleB] = [titles.get(a), titles.get(b)];
-    return titleA && titleB && !actsOn.get(b).includes(titleA) && !actsOn.get(a).includes(titleB);
+    return titleA && titleB && titleA !== titleB && !actsOn.get(b).includes(titleA) && !actsOn.get(a).includes(titleB);
   };
 
   const byPair = new Map();
@@ -126,7 +146,7 @@ function splitIntoTours(concerts) {
     // sharing their supports have their dates mixed together here.
     dates.forEach((date, i) => {
       for (let j = i + 1; j < dates.length && gap(date, dates[j]) <= TOUR_GAP_DAYS * DAY_MS; j++) {
-        if (!rivalTitles(date, dates[j])) join(date, dates[j]);
+        if (!rivalTitles(date, dates[j]) && !rivalTours(date, dates[j])) join(date, dates[j]);
       }
     });
   }
@@ -135,9 +155,9 @@ function splitIntoTours(concerts) {
   // headlines the tour the next one is measured against.
   const headlined = new Map();
   for (const tour of new Set(tourOf.values())) {
-    const headliner = headlinerOf(tour, titles, actsOn);
+    const headliner = headlinerOf(tour.dates, titles, actsOn);
     if (!headliner) continue;
-    const dates = tour.filter((date) => actsOn.get(date)?.length > 1);
+    const dates = tour.dates.filter((date) => actsOn.get(date)?.length > 1);
     headlined.set(headliner, [...(headlined.get(headliner) ?? []), ...dates]);
   }
   for (const [concert, acts] of actsOn) {
@@ -149,7 +169,7 @@ function splitIntoTours(concerts) {
     }
     if (nearest && gap(concert, nearest) <= TOUR_GAP_DAYS * DAY_MS) join(nearest, concert);
   }
-  return [...new Set(tourOf.values())];
+  return [...new Set(tourOf.values())].map((tour) => tour.dates);
 }
 
 /** The wishlist bands across some concerts, the one on most of them first. */
