@@ -2,9 +2,7 @@ const express = require("express");
 const cors = require('cors');
 const dotenv = require("dotenv").config();
 const { startCronJobs } = require("./utils/cron");
-const {
-  archiveStatus, archiveWarning, unwritableCaches, cacheWarning,
-} = require("./utils/mediaHealth");
+const { startupWarnings } = require("./utils/mediaHealth");
 const { closeOnSigterm } = require("./utils/shutdown");
 const app = express();
 const port = process.env.PORT || 4000;
@@ -58,13 +56,7 @@ const server = app.listen(port, async () => {
   // fatal: this process also serves the travel app, and an SMB share that is
   // slow to come back after a host reboot is a normal morning — exiting would
   // turn a degraded gallery into an outage of everything.
-  const archive = await archiveStatus();
-  const warning = archiveWarning(archive);
-  if (warning) console.warn(warning);
-  // Only once the archive can be read: until then the line above is the thing
-  // to fix, and an unmounted share has no cache folders to ask about.
-  const cacheProblem = archive.readable ? cacheWarning(await unwritableCaches()) : null;
-  if (cacheProblem) console.warn(cacheProblem);
+  for (const warning of await startupWarnings()) console.warn(warning);
 });
 
 // Node ends any request that has not finished arriving within five minutes

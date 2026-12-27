@@ -29,7 +29,7 @@ const path = require('node:path');
 const { randomUUID } = require('node:crypto');
 const sharp = require('sharp');
 const {
-  thumbPath, thumbCacheRoot, displayCacheRoot, posterPath, slugSegment,
+  thumbPath, displayCacheRoot, posterPath, slugSegment,
 } = require('./mediaPaths');
 
 // Twice the widest the grid renders a tile, so it stays sharp on a retina

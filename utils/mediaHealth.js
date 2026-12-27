@@ -81,13 +81,14 @@ function archiveWarning({ root, readable, reason }) {
     + ' and video will 404 until it is back.';
 }
 
-// Every cache folder the API writes to, and what answers 500 when it cannot.
-// All of it is about files not made yet: what is already cached is only read.
+// Every cache folder the API writes to, and what mainly answers 500 when it
+// cannot: files not made yet. What is already cached is only read, as long as
+// the folder can still be searched.
 const CACHES = [
   [thumbCacheRoot, 'new photo thumbnails'],
   [displayCacheRoot, 'photos not opened before'],
   [clipCacheRoot, 'new shared moments'],
-  [publicCacheRoot, 'share links and album downloads not opened before'],
+  [publicCacheRoot, 'share links, album videos and album downloads not opened before'],
 ];
 
 /**
@@ -138,6 +139,19 @@ function cacheWarning(blocked) {
     + ' media share: see "The Unraid container template" in docs/concert-media-runbook.md.';
 }
 
+/**
+ * What the startup log should say about the media share, one line each.
+ *
+ * The caches are asked about only once the archive can be read: until then its
+ * own line is the thing to fix, and an unmounted share or an unset MEDIA_ROOT
+ * has no cache folders to ask about.
+ */
+async function startupWarnings() {
+  const archive = await archiveStatus();
+  const caches = archive.readable ? await unwritableCaches() : [];
+  return [archiveWarning(archive), cacheWarning(caches)].filter(Boolean);
+}
+
 module.exports = {
-  archiveStatus, archiveWarning, unwritableCaches, cacheWarning,
+  archiveStatus, archiveWarning, unwritableCaches, cacheWarning, startupWarnings,
 };
