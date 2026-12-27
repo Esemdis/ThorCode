@@ -2594,6 +2594,56 @@ describe('peeking at /new and acknowledging it (THO-802)', () => {
   });
 });
 
+describe('the Updates panel and one tour listed with different bills (THO-1359)', () => {
+  const ref = (id, name) => ({ band: id, band_rel: { id, name } });
+  const manchesterRow = (id, venue, bands) => ({
+    id, name: 'Northlane', city: 'Manchester', country: 'GB', venue, metadata: null, source: 'bandsintown', sources: [],
+    concert_date: new Date('2099-04-22'), url: null, festival: false, sold_out: false,
+    created_at: new Date('2026-12-20'), latitude: '53.474', longitude: '-2.241', bands,
+  });
+  const glasgowRow = {
+    ...manchesterRow(3, 'Garage', [ref(3, 'Cenobia')]), city: 'Glasgow', latitude: '55.866', longitude: '-4.268',
+    concert_date: new Date('2099-04-21'),
+  };
+  const tourRows = [
+    manchesterRow(1, 'Academy 2', [ref(2, 'Vana')]),
+    manchesterRow(2, 'O2 Ritz', [ref(1, 'Northlane'), ref(3, 'Cenobia')]),
+    glasgowRow,
+  ];
+
+  beforeEach(() => {
+    prisma.wishlist.findUnique.mockResolvedValue({
+      id: 7, user_id: 'user-1', last_active_at: null,
+      bands: [{ band_id: 1, tier: 'LIKE' }, { band_id: 2, tier: 'LIKE' }, { band_id: 3, tier: 'LOVE' }],
+    });
+  });
+
+  it('is one group in the feed, with the doubled night once', async () => {
+    prisma.concert.findMany.mockResolvedValue(tourRows);
+
+    const res = await request(app).get('/wishlists/7/recent-concerts').set(...authHeader({ id: 'user-1' }));
+
+    expect(res.status).toBe(200);
+    expect(res.body.groups).toHaveLength(1);
+    expect(res.body.groups[0]).toMatchObject({ key: '1+2+3', count: 2 });
+  });
+
+  it('is the same group in /new, holding only followed bands with their tier', async () => {
+    const withOpener = { ...glasgowRow, bands: [...glasgowRow.bands, ref(404, 'Some Opener')] };
+    prisma.concertBandReference.findMany.mockResolvedValue(
+      [tourRows[0], tourRows[1], withOpener].map((concert_rel) => ({ concert_rel })));
+
+    const res = await request(app).get('/wishlists/7/new?peek=1').set(...authHeader({ id: 'user-1' }));
+
+    expect(res.status).toBe(200);
+    // Untouched, for a client that still groups these itself.
+    expect(res.body.concerts).toHaveLength(3);
+    expect(res.body.groups).toHaveLength(1);
+    expect(res.body.groups[0]).toMatchObject({ key: '1+2+3', count: 2 });
+    expect(res.body.groups[0].bands).toContainEqual({ id: 3, name: 'Cenobia', tier: 'LOVE' });
+  });
+});
+
 describe('GET /wishlists/:id/recent-concerts', () => {
   it('says which shows have sold out', async () => {
     // The Updates panel marks them on the row. It is the only news a show

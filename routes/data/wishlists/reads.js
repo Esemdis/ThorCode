@@ -249,6 +249,7 @@ async function newConcertsSince(bandIds, since, until) {
           // at COS Torwar showed only Badflower, the one band linked to it.
           metadata: true,
           source: true,
+          sources: true,
           city: true,
           country: true,
           venue: true,
@@ -328,7 +329,21 @@ router.get(
         });
       }
 
-      res.json({ concerts, as_of: visitedAt.toISOString() });
+      // Grouped by the rules recent-concerts uses, so the panel's two lists
+      // agree on what a tour is (THO-1359). Uncapped: the badge counts these.
+      // `concerts` stays for clients that group it themselves.
+      const tiers = new Map(wishlist.bands.map((b) => [b.band_id, b.tier]));
+      const groups = groupConcertsByBand(
+        deduplicateConcerts(concerts.map(({ bands: _bands, ...c }) => ({
+          ...c,
+          participating_bands: c.participating_bands
+            .filter((b) => tiers.has(b.id))
+            .map((b) => ({ id: b.id, name: b.name, tier: tiers.get(b.id) })),
+        }))),
+        { maxGroups: Infinity, maxConcertsPerGroup: Infinity },
+      );
+
+      res.json({ concerts, groups, as_of: visitedAt.toISOString() });
     } catch (error) {
       console.error("Error fetching new concerts:", error);
       return res.status(500).json({ error: "Internal server error" });
@@ -463,7 +478,9 @@ router.get(
         })),
       }));
 
-      res.json({ groups: groupConcertsByBand(result) });
+      // Folded first, as the map's read is: one night stored as two rows was
+      // two shows here (THO-1359).
+      res.json({ groups: groupConcertsByBand(deduplicateConcerts(result)) });
     } catch (error) {
       console.error("Error fetching recent concerts:", error);
       return res.status(500).json({ error: "Internal server error" });

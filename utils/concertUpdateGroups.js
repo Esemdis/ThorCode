@@ -7,18 +7,99 @@
  * a single entry, so the panel stays a list of *bands with news* rather than a
  * list of dates.
  *
- * A group is keyed by the whole set of wishlist bands on a bill, not by one
- * band. A festival with three of yours on it used to become three groups, each
- * repeating the same show; now it is one group headed by all three. A
- * co-headline tour stacks the same way, and a band's own shows stay under it
- * alone.
+ * A group is headed by every wishlist band on it, not by one. A festival with
+ * three of yours on it used to become three groups, each repeating the same
+ * show; now it is one group headed by all three. A co-headline tour stacks the
+ * same way, and a band's own shows stay under it alone.
+ *
+ * The dates of one tour are found before the bands are compared (THO-1359).
+ * Listings of a tour rarely agree on who is playing: one date links the
+ * headliner and both supports, the next only a support. Keyed on the bands
+ * alone, one Northlane tour was a group for every subset of its bill.
  */
+const { canonicalBandName } = require('./lineupNames');
+const { billedActs } = require('./concertDedup');
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+// Two dates of a tour with a longer gap than this between them are two tours.
+const TOUR_GAP_DAYS = 30;
+
+// A longer bill than this is a festival whether or not it is flagged as one,
+// and who shares a festival's bill says nothing about who tours together.
+const MAX_TOUR_BILL = 6;
 
 const DEFAULT_MAX_GROUPS = 30;
 const DEFAULT_MAX_CONCERTS_PER_GROUP = 50;
 
 /**
- * Collapse concerts into one group per set of wishlist bands on the bill.
+ * Which tour each concert belongs to, as a Map from concert to an opaque id.
+ *
+ * Two dates are one tour when they are within TOUR_GAP_DAYS of each other, or
+ * of a date between them, and are either titled after the same act or share two
+ * acts. One shared act is not enough: a support band's next tour, with somebody
+ * else, is other news.
+ *
+ * An act is a linked band, or a title that some bill here names. So "Club
+ * Night" in two cities does not make a tour, and neither does a promoter that
+ * was scraped into two lineups.
+ */
+function findTours(concerts) {
+  const parent = new Map(concerts.map((c) => [c, c]));
+  const root = (c) => {
+    let at = c;
+    while (parent.get(at) !== at) at = parent.get(at);
+    parent.set(c, at);
+    return at;
+  };
+
+  const bills = new Map(concerts.map((c) => [c, billedActs(c)]));
+  const billed = new Set([...bills.values()].flatMap((names) => [...names]));
+  const knownActs = new Set([
+    ...concerts.flatMap((c) => c.participating_bands.map((b) => canonicalBandName(b.name))),
+    ...concerts.map((c) => canonicalBandName(c.name)).filter((title) => billed.has(title)),
+  ].filter(Boolean));
+
+  const dates = new Map();
+  const file = (tag, concert) => {
+    if (!dates.has(tag)) dates.set(tag, []);
+    dates.get(tag).push(concert);
+  };
+  for (const [concert, bill] of bills) {
+    if (concert.festival || !concert.concert_date || bill.size > MAX_TOUR_BILL) continue;
+    const title = canonicalBandName(concert.name);
+    const headliner = knownActs.has(title) ? title : null;
+    if (headliner) file(headliner, concert);
+    const acts = [...new Set([...bill, title])].filter((act) => knownActs.has(act)).sort();
+    acts.forEach((a, i) => acts.slice(i + 1).forEach((b) => file(`${a}+${b}`, concert)));
+  }
+
+  for (const shared of dates.values()) {
+    shared.sort((a, b) => new Date(a.concert_date) - new Date(b.concert_date));
+    for (let i = 1; i < shared.length; i++) {
+      const gap = new Date(shared[i].concert_date) - new Date(shared[i - 1].concert_date);
+      if (gap <= TOUR_GAP_DAYS * DAY_MS) parent.set(root(shared[i]), root(shared[i - 1]));
+    }
+  }
+  return new Map(concerts.map((c) => [c, root(c)]));
+}
+
+/** The wishlist bands across some concerts, the one on most of them first. */
+function bandsAcross(concerts) {
+  const seen = new Map();
+  for (const concert of concerts) {
+    for (const band of new Map(concert.participating_bands.map((b) => [String(b.id), b])).values()) {
+      const entry = seen.get(String(band.id)) ?? { band, count: 0 };
+      entry.count += 1;
+      seen.set(String(band.id), entry);
+    }
+  }
+  return [...seen.values()].sort((a, b) => b.count - a.count).map((entry) => entry.band);
+}
+
+/**
+ * Collapse concerts into one group per tour, and what is left into one group
+ * per set of wishlist bands on the bill.
  *
  * @param {Array} concerts concerts carrying `participating_bands` (only the
  *   wishlist's own), newest-inserted first
@@ -31,18 +112,23 @@ function groupConcertsByBand(concerts, options = {}) {
     maxConcertsPerGroup = DEFAULT_MAX_CONCERTS_PER_GROUP,
   } = options;
 
-  const byBill = new Map();
+  const listed = (concerts ?? []).filter((c) => c.participating_bands?.length > 0);
+  const tours = findTours(listed);
+  const byTour = new Map();
+  for (const concert of listed) {
+    const tour = tours.get(concert);
+    if (!byTour.has(tour)) byTour.set(tour, []);
+    byTour.get(tour).push(concert);
+  }
 
-  for (const concert of concerts ?? []) {
-    const bands = [...new Map((concert.participating_bands ?? []).map((b) => [b.id, b])).values()];
-    if (bands.length === 0) continue;
+  // Tours headed by the same bands share a row, and so do the shows that are
+  // part of none. This also keeps `key` unique, which the client relies on.
+  const byBill = new Map();
+  for (const dates of byTour.values()) {
+    const bands = bandsAcross(dates);
     const key = billKey(bands);
-    let group = byBill.get(key);
-    if (!group) {
-      group = { key, bands, concerts: [] };
-      byBill.set(key, group);
-    }
-    group.concerts.push(concert);
+    if (!byBill.has(key)) byBill.set(key, { key, bands, concerts: [] });
+    byBill.get(key).concerts.push(...dates);
   }
 
   return [...byBill.values()]

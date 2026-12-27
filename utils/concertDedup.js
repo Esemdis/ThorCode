@@ -709,9 +709,16 @@ function sameEvent(a, b) {
 }
 
 /**
- * Two rows that are one night: one day, one place, a band on both bills. Named
+ * Two rows that are one night: one day, one place, an act on both bills. Named
  * differently and in different rooms — a support act's own listing beside the
  * headline show it belongs to.
+ *
+ * A linked band or a title on one row also counts when the other row's scraped
+ * lineup or linked bands name it (THO-1359). On the linked bands alone, a
+ * Northlane night linked to its support Vana and the same night linked to
+ * Northlane and Cenobia had nobody in common. Two scraped lineups are never
+ * matched on each other: they carry promoters ("Winiary Bookings") as if they
+ * were acts, and one promoter puts on several shows a night.
  *
  * Festivals are left out. Two of them on one weekend share bands as a matter of
  * course, and folding them together would lose one whole festival.
@@ -721,7 +728,19 @@ function sameNight(a, b) {
   if (dayGap(a.concert_date, b.concert_date) !== 0) return false;
   if (!nearby(a, b)) return false;
   const ids = new Set((a.participating_bands ?? []).map((band) => band.id));
-  return (b.participating_bands ?? []).some((band) => ids.has(band.id));
+  if ((b.participating_bands ?? []).some((band) => ids.has(band.id))) return true;
+  const namesOneOn = (row, other) => {
+    const bill = billedActs(other);
+    return [row.name, ...(row.participating_bands ?? []).map((band) => band.name)]
+      .some((name) => bill.has(canonicalBandName(name)));
+  };
+  return namesOneOn(a, b) || namesOneOn(b, a);
+}
+
+/** Every name on a row's bill, linked to a band or not, in canonical form. */
+function billedActs(row) {
+  const names = [...(row.participating_bands ?? []).map((band) => band.name), ...billNames(row.metadata)];
+  return new Set(names.map(canonicalBandName).filter(Boolean));
 }
 
 /**
@@ -748,6 +767,10 @@ function mergeRows(base, other) {
     ...winner,
     participating_bands: bands,
     metadata: names.length > 0 ? JSON.stringify(names) : winner.metadata ?? loser.metadata ?? null,
+    // As foldSourceInto has it: every site that listed the show, and sold out
+    // if either says so. Only where the caller read them.
+    ...((winner.sources || loser.sources) && { sources: unionSources(sourcesOf(winner), sourcesOf(loser)) }),
+    ...(loser.sold_out && { sold_out: true, on_sale: false }),
   };
 
   // A published time beats no time, and brings its source with it for the same
@@ -795,6 +818,7 @@ function deduplicateConcerts(concerts) {
 }
 
 module.exports = {
+  billedActs,
   // Shared by other modules for fuzzy matching
   haversineKm,
   hasTimeOfDay,

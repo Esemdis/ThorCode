@@ -988,3 +988,43 @@ describe('which sources listed a show (THO-775)', () => {
     });
   });
 });
+
+describe('deduplicateConcerts and one night linked to different acts (THO-1359)', () => {
+  const manchester = (over) => ({
+    name: 'Northlane', venue: 'O2 Ritz', city: 'Manchester', latitude: '53.474', longitude: '-2.241',
+    concert_date: '2027-04-22T19:00:00Z', festival: false, metadata: null, ...over,
+  });
+  const vanaOnly = manchester({ id: 1, venue: 'Academy 2', participating_bands: [{ id: 2, name: 'Vana' }] });
+  const theRest = manchester({ id: 2, participating_bands: [{ id: 1, name: 'Northlane' }, { id: 3, name: 'Cenobia' }] });
+
+  it('folds them when one is titled after an act on the other', () => {
+    const merged = deduplicateConcerts([vanaOnly, theRest]);
+
+    expect(merged).toHaveLength(1);
+    expect(merged[0].participating_bands.map((b) => b.name)).toEqual(['Vana', 'Northlane', 'Cenobia']);
+  });
+
+  it("folds them when one's lineup names a band linked to the other", () => {
+    expect(deduplicateConcerts([
+      { ...vanaOnly, name: 'Vana @ Academy 2' },
+      { ...theRest, name: 'Metalcore Night', metadata: '["Northlane","Vana"]' },
+    ])).toHaveLength(1);
+  });
+
+  it('keeps two shows a promoter puts on in one city on one night', () => {
+    const promoted = '["Winiary Bookings"]';
+    expect(deduplicateConcerts([
+      { ...vanaOnly, name: 'Vana', metadata: promoted },
+      { ...theRest, metadata: promoted },
+    ])).toHaveLength(2);
+  });
+
+  it('keeps what only the folded row knew: its source, and that it sold out', () => {
+    const [merged] = deduplicateConcerts([
+      { ...theRest, source: 'bandsintown', sources: ['bandsintown'], sold_out: false, on_sale: true },
+      { ...vanaOnly, source: 'songkick', sources: [], sold_out: true, on_sale: false },
+    ]);
+
+    expect(merged).toMatchObject({ sources: ['bandsintown', 'songkick'], sold_out: true, on_sale: false });
+  });
+});
