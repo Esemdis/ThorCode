@@ -210,25 +210,6 @@ const FOLD_FIELDS = { source: true, sources: true, metadata: true, latitude: tru
 // A row with everyone linked to it on its bill, followed or not.
 const withFullBill = (row) => ({ ...row, participating_bands: row.bands.map((b) => b.band_rel) });
 
-/** Whether two rows are one show, as deduplicateConcerts tells it. */
-function sameShow(a, b) {
-  // Its own reach is a week. Asked first, being far cheaper than the fold.
-  if (!(Math.abs(new Date(a.concert_date) - new Date(b.concert_date)) <= 8 * DAY_MS)) return false;
-  return deduplicateConcerts([a, b]).length === 1;
-}
-
-/** The rows that are none of `shows`, nor the same show as a row that is one of them. */
-function notAmong(shows, rows) {
-  let left = rows;
-  let found = shows;
-  while (found.length > 0) {
-    const matched = new Set(left.filter((row) => found.some((show) => sameShow(show, row))));
-    left = left.filter((row) => !matched.has(row));
-    found = [...matched];
-  }
-  return left;
-}
-
 /**
  * The week's new shows by bands Last.fm calls similar to the wishlist's, in the
  * cities the user watches (a city subscription with no band). Same week and
@@ -265,9 +246,13 @@ async function similarNearYou(bandRefs, userId, bounds, recapRows) {
     where: { id: { in: bandIds } }, select: { id: true, name: true, MBID: true },
   }));
   const isSimilar = (band) => related.has(canonicalBandName(band.name));
-  const candidates = rows.filter(addedAhead).map(withFullBill).filter((c) => c.participating_bands.some(isSimilar));
-  const concerts = deduplicateConcerts(notAmong(recapRows.map(withFullBill), candidates))
-    .map((c) => ({ ...c, participating_bands: c.participating_bands.filter(isSimilar) }));
+  // Folded together with the recap's own rows, so that a night is in the recap
+  // when any of its rows is, by the rules everything else goes by.
+  const mine = new Set(bandIds);
+  const concerts = deduplicateConcerts([...recapRows, ...rows.filter(addedAhead)].map(withFullBill))
+    .filter((c) => !c.participating_bands.some((b) => mine.has(b.id)))
+    .map((c) => ({ ...c, participating_bands: c.participating_bands.filter(isSimilar) }))
+    .filter((c) => c.participating_bands.length > 0);
   if (concerts.length === 0) return null;
   const { total, cities } = summarizeWeek(concerts);
   return { total, cities };

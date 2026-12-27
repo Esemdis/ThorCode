@@ -428,6 +428,42 @@ describe('a night stored as two rows (THO-1362)', () => {
     expect((await similarWith(manchesterNight(1, [northlane]), [titled, bare])).similar).toBeUndefined();
   });
 
+  const similarBeside = async (recapRows, similarRows) => {
+    watchingACity(['Vana']);
+    prisma.concert.findMany.mockResolvedValueOnce(recapRows).mockResolvedValueOnce(similarRows);
+    const { similar } = await weeklyRecap([refs[0]], { now: NOW_1362, timeZone: 'UTC', similarFor: 'user-1' });
+    return (similar?.cities ?? []).flatMap((c) => c.concerts.map((show) => show.id));
+  };
+  const inAcademy = (id, bands, day, source) => manchesterNight(id, bands, {
+    venue: 'Academy', source, sources: [], concert_date: new Date(`2027-04-${day}T19:00:00Z`),
+  });
+
+  it('keeps a second night in the similar section that a source of the first lists too', async () => {
+    const first = [inAcademy(1, [northlane], 22, 'songkick'), inAcademy(2, [northlane], 22, 'bandsintown')];
+    expect(await similarBeside(first, [inAcademy(3, [vana], 23, 'bandsintown')])).toEqual([3]);
+    // One source's night, dated a day later by another, is the recap's.
+    expect(await similarBeside([first[0]], [inAcademy(3, [vana], 23, 'bandsintown')])).toEqual([]);
+    expect(await similarBeside([first[0]], [inAcademy(3, [vana], 23, 'bandsintown'), inAcademy(4, [vana], 24, 'songkick')]))
+      .toEqual([4]);
+  });
+
+  it('sees a night in the recap through a row with no similar band on it', async () => {
+    expect(await similarBeside([manchesterNight(1, [northlane])], [
+      manchesterNight(2, [ref(3, 'Cenobia')], { metadata: '["Cenobia","Vana"]' }),
+      manchesterNight(3, [vana], { name: 'Vana' }),
+    ])).toEqual([]);
+  });
+
+  it('names only the similar bands on a show in that section', async () => {
+    watchingACity(['Vana']);
+    prisma.concert.findMany.mockResolvedValueOnce([])
+      .mockResolvedValueOnce([manchesterNight(1, [vana, ref(3, 'Cenobia')])]);
+
+    const { similar } = await weeklyRecap([refs[0]], { now: NOW_1362, timeZone: 'UTC', similarFor: 'user-1' });
+
+    expect(similar.cities[0].concerts[0].bands.map((b) => b.name)).toEqual(['Vana']);
+  });
+
   it("counts once in the similar bands' section too", async () => {
     watchingACity(['Northlane', 'Vana']);
     prisma.concert.findMany.mockResolvedValueOnce([])
