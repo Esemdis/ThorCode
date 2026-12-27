@@ -413,6 +413,8 @@ describe('GET /wishlists/:id setlist placement', () => {
     const res = await request(app).get('/wishlists/7').set(...authHeader({ id: 'user-1' }));
 
     expect(res.body.concerts.map((c) => c.id).sort()).toEqual([10, 11]);
+    const withConcerts = prisma.band.findMany.mock.calls.map(([args]) => args.select.concerts).find(Boolean);
+    expect(withConcerts.select.concert_rel.select.sources).toBe(true);
   });
 
   it('omits setlists for bands with no concerts in the response', async () => {
@@ -2426,6 +2428,7 @@ describe('GET /wishlists/:id/new', () => {
   });
 
   it('carries the rest of the bill, for the show it pins on the map', async () => {
+    prisma.concert.findMany.mockResolvedValue([]);
     // A show outside the map's dates is pinned from this copy, and the popup
     // reads every act you don't follow from metadata. Without it, Palaye Royale
     // at COS Torwar showed only Badflower, the one band linked to the show.
@@ -2456,6 +2459,7 @@ describe('peeking at /new and acknowledging it (THO-802)', () => {
   };
 
   it('leaves the cursor alone on a peek, and says when it looked', async () => {
+    prisma.concert.findMany.mockResolvedValue([]);
     // Moving the cursor on load lost every update the user saw on the badge
     // but closed the tab without opening.
     prisma.wishlist.findUnique.mockResolvedValue({ id: 7, user_id: 'user-1', last_active_at: null, bands: [{ band_id: 1 }] });
@@ -2641,6 +2645,7 @@ describe('the Updates panel and one tour listed with different bills (THO-1359)'
   });
 
   it('is the same group in /new, holding only followed bands with their tier', async () => {
+    prisma.concert.findMany.mockResolvedValue([]);
     const withOpener = { ...glasgowRow, bands: [...glasgowRow.bands, ref(404, 'Some Opener')] };
     prisma.concertBandReference.findMany.mockResolvedValue(
       [tourRows[0], tourRows[1], withOpener].map((concert_rel) => ({ concert_rel })));
@@ -2659,7 +2664,43 @@ describe('the Updates panel and one tour listed with different bills (THO-1359)'
     expect(select.sources).toBe(true);
   });
 
+  it('is one group in /new when the date linking the whole bill was seen before', async () => {
+    const lastVisit = new Date('2026-12-15');
+    prisma.wishlist.findUnique.mockResolvedValue({
+      id: 7, user_id: 'user-1', last_active_at: lastVisit,
+      bands: [{ band_id: 1, tier: 'LIKE' }, { band_id: 2, tier: 'LIKE' }, { band_id: 3, tier: 'LOVE' }],
+    });
+    const seenBefore = {
+      id: 90, name: 'Northlane', metadata: null, festival: false, concert_date: new Date('2099-04-10'),
+      bands: [ref(1, 'Northlane'), ref(2, 'Vana'), ref(3, 'Cenobia')],
+    };
+    prisma.concert.findMany.mockResolvedValue([seenBefore]);
+    const vanaDate = { ...glasgowRow, id: 4, city: 'Leeds', latitude: '53.8', longitude: '-1.55', concert_date: new Date('2099-04-23'), bands: [ref(2, 'Vana')] };
+    prisma.concertBandReference.findMany.mockResolvedValue([glasgowRow, vanaDate].map((concert_rel) => ({ concert_rel })));
+
+    const res = await request(app).get('/wishlists/7/new?peek=1').set(...authHeader({ id: 'user-1' }));
+
+    expect(res.status).toBe(200);
+    expect(res.body.groups).toHaveLength(1);
+    // Only what is new is listed and counted.
+    expect(res.body.groups[0].count).toBe(2);
+    expect(res.body.groups[0].concerts.map((c) => c.id)).toEqual([3, 4]);
+    const { where } = prisma.concert.findMany.mock.calls[0][0];
+    expect(where.created_at).toEqual({ lte: lastVisit });
+    expect(where.bands).toEqual({ some: { band: { in: [1, 2, 3] } } });
+  });
+
+  it('does not read the older shows when nothing is new', async () => {
+    prisma.concertBandReference.findMany.mockResolvedValue([]);
+
+    const res = await request(app).get('/wishlists/7/new?peek=1').set(...authHeader({ id: 'user-1' }));
+
+    expect(res.body.groups).toEqual([]);
+    expect(prisma.concert.findMany).not.toHaveBeenCalled();
+  });
+
   it('caps neither the groups nor their shows in /new, which the badge counts', async () => {
+    prisma.concert.findMany.mockResolvedValue([]);
     const bandIds = Array.from({ length: 31 }, (_, i) => i + 100);
     prisma.wishlist.findUnique.mockResolvedValue({
       id: 7, user_id: 'user-1', last_active_at: null, bands: bandIds.map((band_id) => ({ band_id, tier: 'LIKE' })),

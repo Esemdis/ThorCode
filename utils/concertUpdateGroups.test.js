@@ -164,18 +164,17 @@ describe('groupConcertsByBand', () => {
     expect(groupConcertsByBand([concert(10, '2026-01-03', '2026-03-12', [])])).toEqual([]);
   });
 
-  it('caps the number of groups and the concerts inside each one', () => {
-    const rows = Array.from({ length: 5 }, (_, b) =>
-      Array.from({ length: 4 }, (_, i) =>
-        concert(b * 100 + i, `2026-01-${String(5 - b).padStart(2, '0')}`, '2026-03-12', [band(b, `Band ${b}`)])),
-    ).flat();
+  it('caps the number of groups, but not the shows in one', () => {
+    const rows = [
+      ...Array.from({ length: 5 }, (_, b) => concert(b, `2026-01-0${5 - b}`, '2026-03-12', [band(b, `Band ${b}`)])),
+      ...Array.from({ length: 60 }, (_, i) => concert(100 + i, '2026-01-05', new Date(Date.UTC(2026, 3, 1 + i)), [band(0, 'Band 0')])),
+    ];
 
-    const groups = groupConcertsByBand(rows, { maxGroups: 2, maxConcertsPerGroup: 3 });
+    const groups = groupConcertsByBand(rows, { maxGroups: 2 });
 
     expect(groups).toHaveLength(2);
-    expect(groups[0].concerts).toHaveLength(3);
-    // The cap hides shows, so the count must still report the true total.
-    expect(groups[0].count).toBe(4);
+    expect(groups[0].count).toBe(61);
+    expect(groups[0].concerts).toHaveLength(61);
   });
 });
 
@@ -459,6 +458,103 @@ describe('groupConcertsByBand and one tour whose dates list different bills (THO
       ]);
 
       expect(groups.map((g) => g.concerts.map((c) => c.id)).sort()).toEqual([[1, 2], [3, 4]]);
+    }
+  });
+
+  it("gives a date titled after a support to the headliner on its bill, in any order", () => {
+    const architects = band(5, 'Architects');
+    const rows = [
+      night(1, '2027-04-05', [northlane, vana, cenobia], { name: 'Northlane @ Garage' }),
+      night(2, '2027-04-08', [northlane, vana, cenobia], { name: 'Northlane @ Stylus' }),
+      night(3, '2027-04-20', [architects, vana, cenobia], { name: 'Vana @ Bataclan' }),
+      night(4, '2027-04-22', [architects, vana, cenobia], { name: 'Architects @ Columbiahalle' }),
+    ];
+    const ordersOf = (list) => (list.length < 2 ? [list]
+      : list.flatMap((row, i) => ordersOf(list.filter((_, j) => j !== i)).map((rest) => [row, ...rest])));
+
+    for (const name of ['Vana @ Bataclan', null]) {
+      for (const order of ordersOf(rows.map((row) => (row.id === 3 ? { ...row, name } : row)))) {
+        expect(groupConcertsByBand(order).map((g) => g.concerts.map((c) => c.id)).sort()).toEqual([[1, 2], [3, 4]]);
+      }
+    }
+  });
+
+  it('keeps dates with titles of their own on a tour that a third date ties together', () => {
+    expect(groupConcertsByBand([
+      night(1, '2027-04-05', [northlane, vana], { name: 'Mirror Tour Leeds' }),
+      night(2, '2027-04-08', [northlane, vana, cenobia]),
+      night(3, '2027-04-10', [northlane, vana], { name: 'Mirror Tour Paris' }),
+    ])).toHaveLength(1);
+  });
+
+  it('names no headliner when a tour is titled after two acts equally', () => {
+    const groups = groupConcertsByBand([
+      night(1, '2027-04-21', [northlane, vana], { name: 'Vana' }),
+      night(2, '2027-04-22', [northlane, vana]),
+      night(3, '2027-05-10', [vana], { name: 'Vana' }),
+    ]);
+
+    expect(groups.map((g) => g.concerts.map((c) => c.id)).sort()).toEqual([[1, 2], [3]]);
+  });
+
+  it('does not take two shows with no date for one tour', () => {
+    const undated = (id, bands) => ({ ...night(id, '2027-04-21', bands), concert_date: null });
+    expect(groupConcertsByBand([
+      undated(1, [northlane, vana]), undated(2, [northlane, vana, cenobia]),
+    ])).toHaveLength(2);
+  });
+
+  it('uses the shows alongside to find a tour, and lists none of them', () => {
+    const [group, ...others] = groupConcertsByBand(
+      [night(1, '2027-04-21', [cenobia]), night(2, '2027-04-23', [vana])],
+      { alongside: [night(3, '2027-04-10', [northlane, vana, cenobia]), night(4, '2027-08-10', [northlane])] },
+    );
+
+    expect(others).toEqual([]);
+    expect(group.concerts.map((c) => c.id)).toEqual([1, 2]);
+    expect(group).toMatchObject({ count: 2, first_date: new Date('2027-04-21') });
+  });
+
+  it('keeps a headliner nobody lists off a tour that shares its supports, before or after it', () => {
+    for (const date of ['2027-04-13', '2027-05-10']) {
+      const groups = groupConcertsByBand([
+        night(1, date, [vana, cenobia], { name: 'Northlane' }),
+        night(2, '2027-04-28', [vana], { name: 'Vana @ Koko', metadata: '["Architects","Vana","Cenobia"]' }),
+        night(3, '2027-04-30', [vana, cenobia], { name: 'Architects' }),
+      ]);
+
+      expect(groups.map((g) => g.concerts.map((c) => c.id)).sort()).toEqual([[1], [2, 3]]);
+    }
+  });
+
+  // Two headliners out with the same supports, and a third date that names
+  // neither in its title.
+  const between = (dates, third, extra) => {
+    const architects = band(5, 'Architects');
+    const rows = [
+      night(1, dates[0], [northlane, vana, cenobia]),
+      night(2, dates[1], [architects, vana, cenobia], { name: 'Architects' }),
+      night(3, dates[2], third === 'architects' ? [architects, vana, cenobia] : [vana, cenobia], extra),
+    ];
+    return [rows, [...rows].reverse(), [rows[1], rows[0], rows[2]], [rows[2], rows[1], rows[0]]]
+      .map((order) => groupConcertsByBand(order).map((g) => g.concerts.map((c) => c.id).sort()).sort());
+  };
+
+  it('puts a date with the tour it shares most acts with, though the other is nearer', () => {
+    for (const groups of between(['2027-04-10', '2027-04-25', '2027-04-11'], 'architects', { name: 'Vana @ Koko' })) {
+      expect(groups).toEqual([[1], [2, 3]]);
+    }
+  });
+
+  it('puts a date that fits two tours with the nearer', () => {
+    for (const groups of between(['2027-04-10', '2027-04-25', '2027-04-23'], 'neither', { name: null })) {
+      expect(groups).toEqual([[1], [2, 3]]);
+    }
+  });
+
+  it('settles a tie the same way whatever order the shows arrive in', () => {
+    for (const groups of between(['2027-04-10', '2027-04-10', '2027-04-12'], 'neither', { name: null })) {
+      expect(groups).toEqual([[1, 3], [2]]);
     }
   });
 });

@@ -288,6 +288,31 @@ async function newConcertsSince(bandIds, since, until) {
   return { concerts };
 }
 
+/**
+ * The upcoming shows already there at `since`. A sync brings a tour a few dates
+ * at a time, and the date that links its whole bill is often an older one.
+ *
+ * @param {Map<number, string>} tiers - the wishlist's band ids and their tiers
+ */
+async function upcomingBefore(tiers, since) {
+  const bandIds = [...tiers.keys()];
+  const rows = await prisma.concert.findMany({
+    where: {
+      created_at: { lte: since },
+      concert_date: { gte: startOfTodayUtc() },
+      bands: { some: { band: { in: bandIds } } },
+    },
+    // Only what groupConcertsByBand tells a tour by: these are never sent.
+    select: {
+      id: true, name: true, metadata: true, festival: true, concert_date: true,
+      bands: { where: { band: { in: bandIds } }, select: { band_rel: { select: { id: true, name: true } } } },
+    },
+  });
+  return rows.map(({ bands, ...c }) => ({
+    ...c, participating_bands: bands.map((b) => ({ ...b.band_rel, tier: tiers.get(b.band_rel.id) })),
+  }));
+}
+
 // GET /wishlists/:id/new — concerts added since the user's last visit (cross-device)
 //
 // `?peek=1` reads without moving the cursor (THO-802). Moving it on every read
@@ -331,7 +356,7 @@ router.get(
             .filter((b) => tiers.has(b.id))
             .map((b) => ({ id: b.id, name: b.name, tier: tiers.get(b.id) })),
         }))),
-        { maxGroups: Infinity, maxConcertsPerGroup: Infinity },
+        { maxGroups: Infinity, alongside: concerts.length > 0 ? await upcomingBefore(tiers, sinceDate) : [] },
       );
 
       if (!peek) {

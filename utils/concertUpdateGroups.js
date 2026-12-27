@@ -20,10 +20,8 @@
 const { canonicalBandName } = require('./lineupNames');
 const { billedActs, isFallbackName } = require('./concertDedup');
 
-const DAY_MS = 24 * 60 * 60 * 1000;
-
 // Two dates with a longer gap than this between them are not joined as a tour.
-const TOUR_GAP_DAYS = 30;
+const TOUR_GAP = 30 * 24 * 60 * 60 * 1000;
 
 // A longer bill than this is a festival whether or not it is flagged as one,
 // and who shares a festival's bill says nothing about who tours together.
@@ -33,7 +31,6 @@ const MAX_TOUR_BILL = 6;
 const MAX_ACT_WORDS = 12;
 
 const DEFAULT_MAX_GROUPS = 30;
-const DEFAULT_MAX_CONCERTS_PER_GROUP = 50;
 
 /** What a title may name, canonically: all of it, and the band in "Band @ Venue". */
 function titleNames(concert) {
@@ -59,11 +56,10 @@ function titledAfter(concert, knownActs) {
 }
 
 /** The act most of a tour's dates are titled after, or null when none leads. */
-function headlinerOf(dates, titles, actsOn) {
+function headlinerOf(runs) {
   const counts = new Map();
-  for (const date of dates) {
-    const title = titles.get(date);
-    if (actsOn.get(date)?.includes(title)) counts.set(title, (counts.get(title) ?? 0) + 1);
+  for (const run of runs.filter(namesAnAct)) {
+    counts.set(run.title, (counts.get(run.title) ?? 0) + run.days.length);
   }
   const [first, second] = [...counts].sort((a, b) => b[1] - a[1]);
   return first && first[1] > (second?.[1] ?? 0) ? first[0] : null;
@@ -72,12 +68,17 @@ function headlinerOf(dates, titles, actsOn) {
 /**
  * The concerts split into tours, a show that is part of none as a tour of one.
  *
- * Two dates are one tour when they share two acts and are within TOUR_GAP_DAYS
+ * Two dates are one tour when they share two acts and are within 30 days
  * of each other, or of dates between them that do. The title counts as an act,
  * so a night linked only to the support is still "Northlane with Vana". One
  * shared act is not enough: a band's next tour, with somebody else, is other
  * news. Nor are two when each date is titled after an act the other does not
  * have: that is one pair of supports out with two headliners.
+ *
+ * The strongest links are made first, by acts shared and then by days apart,
+ * and none that would put two such headliners in one tour. A date that could
+ * be on either tour goes to the one it has most in common with, whatever order
+ * the rows arrive in.
  *
  * A date that names a single act joins the nearest tour that act headlines. It
  * never joins two tours to each other, and a support's own shows stay out of
@@ -95,81 +96,119 @@ function splitIntoTours(concerts) {
     ...concerts.flatMap(titleNames).filter((title) => billed.has(title)),
   ].filter(Boolean));
 
-  const titles = new Map();
-  const actsOn = new Map();
-  for (const [concert, bill] of bills) {
-    if (concert.festival || !concert.concert_date || bill.size > MAX_TOUR_BILL) continue;
-    const title = titledAfter(concert, knownActs);
-    titles.set(concert, title);
-    actsOn.set(concert, [...new Set([...bill, title])].filter((act) => knownActs.has(act)).sort());
-  }
-
-  // Each tour with its dates, the acts on them, and which of those acts one is
-  // titled after.
-  const tourOf = new Map(concerts.map((c) => {
-    const acts = new Set(actsOn.get(c));
-    return [c, { dates: [c], acts, headliners: new Set([titles.get(c)].filter((title) => acts.has(title))) }];
-  }));
-  const join = (a, b) => {
-    const [into, from] = [tourOf.get(a), tourOf.get(b)];
-    if (into === from) return;
-    for (const date of from.dates) { into.dates.push(date); tourOf.set(date, into); }
-    for (const act of from.acts) into.acts.add(act);
-    for (const act of from.headliners) into.headliners.add(act);
-  };
-  const strangers = (headliners, acts) => [...headliners].some((act) => !acts.has(act));
-  // Asked of the tours and not only of the two dates: one titled after a
-  // support, or after nobody, fits either headliner and would join them.
-  const rivalTours = (a, b) => {
-    const [tourA, tourB] = [tourOf.get(a), tourOf.get(b)];
-    return strangers(tourA.headliners, tourB.acts) && strangers(tourB.headliners, tourA.acts);
-  };
-  const playedAt = new Map(concerts.map((c) => [c, new Date(c.concert_date).getTime()]));
-  const gap = (a, b) => Math.abs(playedAt.get(a) - playedAt.get(b));
-
-  const rivalTitles = (a, b) => {
-    const [titleA, titleB] = [titles.get(a), titles.get(b)];
-    return titleA && titleB && titleA !== titleB && !actsOn.get(b).includes(titleA) && !actsOn.get(a).includes(titleB);
-  };
-
-  const byPair = new Map();
-  for (const [concert, acts] of actsOn) {
-    acts.forEach((a, i) => acts.slice(i + 1).forEach((b) => {
-      const pair = `${a}+${b}`;
-      if (!byPair.has(pair)) byPair.set(pair, []);
-      byPair.get(pair).push(concert);
-    }));
-  }
-  for (const dates of byPair.values()) {
-    dates.sort((a, b) => playedAt.get(a) - playedAt.get(b));
-    // Each against every later date in reach, not only the next: two headliners
-    // sharing their supports have their dates mixed together here.
-    dates.forEach((date, i) => {
-      for (let j = i + 1; j < dates.length && gap(date, dates[j]) <= TOUR_GAP_DAYS * DAY_MS; j++) {
-        if (!rivalTitles(date, dates[j]) && !rivalTours(date, dates[j])) join(date, dates[j]);
-      }
-    });
-  }
-
-  // Settled before any single-act date joins, so none of them decides who
-  // headlines the tour the next one is measured against.
-  const headlined = new Map();
-  for (const tour of new Set(tourOf.values())) {
-    const headliner = headlinerOf(tour.dates, titles, actsOn);
-    if (!headliner) continue;
-    const dates = tour.dates.filter((date) => actsOn.get(date)?.length > 1);
-    headlined.set(headliner, [...(headlined.get(headliner) ?? []), ...dates]);
-  }
-  for (const [concert, acts] of actsOn) {
-    // A title that is not that act may be a headliner no lineup lists.
-    if (acts.length !== 1 || (titles.get(concert) ?? acts[0]) !== acts[0]) continue;
-    let nearest = null;
-    for (const date of headlined.get(acts[0]) ?? []) {
-      if (!nearest || gap(concert, date) < gap(concert, nearest)) nearest = date;
+  const tours = [];
+  const listings = [];
+  for (const concert of [...concerts].sort(byDateThenId)) {
+    const bill = bills.get(concert);
+    if (concert.festival || !concert.concert_date || bill.size > MAX_TOUR_BILL) {
+      tours.push([concert]);
+      continue;
     }
-    if (nearest && gap(concert, nearest) <= TOUR_GAP_DAYS * DAY_MS) join(nearest, concert);
+    const title = titledAfter(concert, knownActs);
+    const acts = [...new Set([...bill, title])].filter((act) => knownActs.has(act)).sort();
+    listings.push({ concert, title, acts, at: new Date(concert.concert_date).getTime() });
   }
-  return [...new Set(tourOf.values())].map((tour) => tour.dates);
+
+  const several = joinRuns(listings.filter((l) => l.acts.length > 1));
+  const joined = joinStrongestFirst(several);
+
+  const headlined = new Map();
+  for (const tour of joined) {
+    const headliner = headlinerOf(tour.runs);
+    if (!headliner) continue;
+    if (!headlined.has(headliner)) headlined.set(headliner, []);
+    headlined.get(headliner).push(...tour.runs.flatMap((run) => run.days.map((at) => ({ at, tour }))));
+  }
+  for (const { concert, title, acts, at } of listings.filter((l) => l.acts.length < 2)) {
+    // A title that is not that act may be a headliner no lineup lists.
+    const own = title === null || title === acts[0] ? headlined.get(acts[0]) ?? [] : [];
+    const nearest = own.reduce((best, day) => (
+      !best || Math.abs(day.at - at) < Math.abs(best.at - at) ? day : best), null);
+    if (nearest && Math.abs(nearest.at - at) <= TOUR_GAP) nearest.tour.concerts.push(concert);
+    else tours.push([concert]);
+  }
+
+  // Back in the order they arrived in, which is what settles a tie on the page.
+  const arrival = new Map(concerts.map((c, i) => [c, i]));
+  const byArrival = (a, b) => arrival.get(a) - arrival.get(b);
+  return [...tours, ...joined.map((tour) => tour.concerts)]
+    .map((dates) => dates.sort(byArrival))
+    .sort((a, b) => byArrival(a[0], b[0]));
+}
+
+/** Soonest first, and by id within a day, so nothing here turns on arrival order. */
+function byDateThenId(a, b) {
+  return new Date(a.concert_date) - new Date(b.concert_date) || a.id - b.id;
+}
+
+/**
+ * Dates with the same acts and title, none more than TOUR_GAP from the next, as
+ * one run. Most of a tour is one of these, which leaves few to compare.
+ *
+ * @param {Array} listings - soonest first
+ */
+function joinRuns(listings) {
+  const runs = [];
+  const latest = new Map();
+  for (const { concert, title, acts, at } of listings) {
+    const key = JSON.stringify([title, acts]);
+    let run = latest.get(key);
+    if (!run || at - run.days.at(-1) > TOUR_GAP) {
+      run = { title, acts, days: [], concerts: [] };
+      latest.set(key, run);
+      runs.push(run);
+    }
+    run.days.push(at);
+    run.concerts.push(concert);
+  }
+  return runs;
+}
+
+/** The fewest ms between a day of one run and a day of the other. */
+function apart(a, b) {
+  let least = Infinity;
+  for (let i = 0, j = 0; i < a.days.length && j < b.days.length;) {
+    least = Math.min(least, Math.abs(a.days[i] - b.days[j]));
+    if (a.days[i] < b.days[j]) i++; else j++;
+  }
+  return least;
+}
+
+/** Whether each run is titled after somebody the other does not have. */
+function rivals(a, b) {
+  return Boolean(a.title && b.title) && a.title !== b.title
+    && !b.acts.includes(a.title) && !a.acts.includes(b.title);
+}
+
+// A title that is an act for certain. Of two rival titles one has to be, to keep
+// two tours apart: "Mirror Tour Leeds" and "Mirror Tour Paris" do not link to
+// each other, but may both belong with a third date.
+const namesAnAct = (run) => run.acts.includes(run.title);
+
+function joinStrongestFirst(runs) {
+  const links = [];
+  for (const [i, a] of runs.entries()) {
+    for (const b of runs.slice(i + 1)) {
+      const shared = a.acts.filter((act) => b.acts.includes(act)).length;
+      if (shared < 2 || rivals(a, b)) continue;
+      const gap = apart(a, b);
+      if (gap <= TOUR_GAP) links.push({ a, b, shared, gap });
+    }
+  }
+  links.sort((x, y) => y.shared - x.shared || x.gap - y.gap);
+
+  const tourOf = new Map(runs.map((run) => [run, { runs: [run], concerts: [...run.concerts] }]));
+  for (const { a, b } of links) {
+    const [into, from] = [tourOf.get(a), tourOf.get(b)];
+    if (into === from) continue;
+    const apartFrom = (run) => from.runs.some((other) => (
+      (namesAnAct(run) || namesAnAct(other)) && rivals(run, other)));
+    if (into.runs.some(apartFrom)) continue;
+    into.runs.push(...from.runs);
+    into.concerts.push(...from.concerts);
+    for (const run of from.runs) tourOf.set(run, into);
+  }
+  return [...new Set(tourOf.values())];
 }
 
 /** The wishlist bands across some concerts, the one on most of them first. */
@@ -191,16 +230,16 @@ function bandsAcross(concerts) {
  *
  * @param {Array} concerts concerts carrying `participating_bands` (only the
  *   wishlist's own), newest-inserted first
- * @param {{maxGroups?: number, maxConcertsPerGroup?: number}} [options]
+ * @param {{maxGroups?: number, alongside?: Array}} [options] `alongside` is
+ *   concerts the reader has seen before: they help to tell what is one tour,
+ *   and are left out of the groups
  * @returns {Array} groups, most recently announced first
  */
 function groupConcertsByBand(concerts, options = {}) {
-  const {
-    maxGroups = DEFAULT_MAX_GROUPS,
-    maxConcertsPerGroup = DEFAULT_MAX_CONCERTS_PER_GROUP,
-  } = options;
+  const { maxGroups = DEFAULT_MAX_GROUPS, alongside = [] } = options;
 
-  const listed = (concerts ?? []).filter((c) => c.participating_bands?.length > 0);
+  const seen = new Set(alongside);
+  const listed = [...(concerts ?? []), ...alongside].filter((c) => c.participating_bands?.length > 0);
   const byKey = new Map();
   for (const dates of splitIntoTours(listed)) {
     const bands = bandsAcross(dates);
@@ -214,14 +253,16 @@ function groupConcertsByBand(concerts, options = {}) {
   }
 
   return [...byKey.values()]
+    .map((group) => ({ ...group, concerts: group.concerts.filter((c) => !seen.has(c)) }))
+    .filter((group) => group.concerts.length > 0)
     // Order by the newest announcement, never by group size: a band with one
     // brand-new show should outrank a tour that was inserted last week.
-    .map((group) => summarize(group, maxConcertsPerGroup))
+    .map(summarize)
     .sort((a, b) => b.newest_created_at - a.newest_created_at)
     .slice(0, maxGroups);
 }
 
-function summarize(group, maxConcertsPerGroup) {
+function summarize(group) {
   const byDate = [...group.concerts].sort(
     (a, b) => new Date(a.concert_date) - new Date(b.concert_date),
   );
@@ -232,8 +273,6 @@ function summarize(group, maxConcertsPerGroup) {
     // The first of them alone, for a client that predates `bands`: it heads
     // the row with this one and still shows the rest as pills on the show.
     band: group.bands[0],
-    // The true total, even when the list below is capped, so the row can say
-    // "24 shows" while sending far fewer.
     count: byDate.length,
     first_date: byDate[0]?.concert_date ?? null,
     last_date: byDate[byDate.length - 1]?.concert_date ?? null,
@@ -242,7 +281,7 @@ function summarize(group, maxConcertsPerGroup) {
       (newest, c) => (new Date(c.created_at) > newest ? new Date(c.created_at) : newest),
       new Date(0),
     ),
-    concerts: byDate.slice(0, maxConcertsPerGroup),
+    concerts: byDate,
   };
 }
 
