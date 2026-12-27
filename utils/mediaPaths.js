@@ -50,6 +50,11 @@ function thumbCacheRoot() {
   return path.join(mediaRoot(), CACHE_DIR, 'thumbs');
 }
 
+// The lightbox's screen-sized copies of photographs.
+function displayCacheRoot() {
+  return path.join(mediaRoot(), CACHE_DIR, 'display');
+}
+
 function clipCacheRoot() {
   return path.join(mediaRoot(), CACHE_DIR, 'clips');
 }
@@ -229,7 +234,7 @@ function webRenditionPath(absOriginal) {
 
 module.exports = {
   ARCHIVE_DIR, CACHE_DIR, DETACHED_DIR, MAX_SEGMENT, POSTERS_DIR, WEB_DIR,
-  archiveRoot, thumbCacheRoot, clipCacheRoot, publicCacheRoot, publicCachePath, publicCopyFiles,
+  archiveRoot, thumbCacheRoot, displayCacheRoot, clipCacheRoot, publicCacheRoot, publicCachePath, publicCopyFiles,
   PUBLIC_COPY_SUFFIXES, slugSegment, safeExtension, printableName, showFolderName,
   showFolderRelPath, uniqueFilename, resolveArchivePath, thumbPath, posterPath,
   webRenditionPath,

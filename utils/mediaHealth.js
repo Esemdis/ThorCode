@@ -17,7 +17,10 @@
  */
 
 const fs = require('node:fs/promises');
-const { archiveRoot } = require('./mediaPaths');
+const path = require('node:path');
+const {
+  archiveRoot, thumbCacheRoot, displayCacheRoot, clipCacheRoot, publicCacheRoot,
+} = require('./mediaPaths');
 
 /**
  * @returns {Promise<{root: string|null, readable: boolean, entries: number|null,
@@ -78,4 +81,79 @@ function archiveWarning({ root, readable, reason }) {
     + ' and video will 404 until it is back.';
 }
 
-module.exports = { archiveStatus, archiveWarning };
+// Every cache folder the API writes to, and what mainly answers 500 when it
+// cannot: files not made yet. What is already cached is only read, as long as
+// the folder can still be searched.
+const CACHES = [
+  [thumbCacheRoot, 'new photo thumbnails'],
+  [displayCacheRoot, 'photos not opened before'],
+  [clipCacheRoot, 'new shared moments'],
+  [publicCacheRoot, 'share links, album videos and album downloads not opened before'],
+];
+
+/**
+ * The cache folders this process cannot write to, as `{ dir, reason, breaks }`.
+ *
+ * The archive being readable says nothing about them. When the container went
+ * from root to 99:100 (THO-1017), a cache folder root had made stayed readable:
+ * everything already cached was still served, and only what had to be written
+ * first answered 500.
+ *
+ * A folder that is not there yet is made on first use, so what counts then is
+ * whether its nearest existing parent can be written to; several missing under
+ * one locked parent are one entry, with everything it breaks. Only the folders
+ * are asked, not the files in them: the runbook's `find` is the full check.
+ *
+ * @returns {Promise<{dir: string, reason: string, breaks: string[]}[]>}
+ */
+async function unwritableCaches() {
+  const blocked = new Map();
+  for (const [rootOf, breaks] of CACHES) {
+    let dir = rootOf();
+    for (;;) {
+      try {
+        await fs.access(dir, fs.constants.W_OK | fs.constants.X_OK);
+        break;
+      } catch (err) {
+        if (err.code === 'ENOENT' && path.dirname(dir) !== dir) {
+          dir = path.dirname(dir);
+          continue;
+        }
+        const entry = blocked.get(dir) ?? { dir, reason: err.code || 'unknown', breaks: [] };
+        entry.breaks.push(breaks);
+        blocked.set(dir, entry);
+        break;
+      }
+    }
+  }
+  return [...blocked.values()];
+}
+
+/** One line for the startup log, or null when every cache can be written. */
+function cacheWarning(blocked) {
+  if (!blocked.length) return null;
+  const where = blocked
+    .map(({ dir, reason, breaks }) => `${dir} (${reason}; breaks ${breaks.join(', ')})`)
+    .join('; ');
+  // A restart, because a photo whose copy could not be written is remembered as
+  // failed for ten minutes (mediaThumbs.js), so a fix can look like it did nothing.
+  return `[media] cannot write to ${where}. These answer 500. Fix who owns the media share, then`
+    + ' restart: see "The Unraid container template" in docs/concert-media-runbook.md.';
+}
+
+/**
+ * What the startup log should say about the media share, one line each.
+ *
+ * The caches are asked about only once the archive can be read: until then its
+ * own line is the thing to fix, and an unmounted share or an unset MEDIA_ROOT
+ * has no cache folders to ask about.
+ */
+async function startupWarnings() {
+  const archive = await archiveStatus();
+  const caches = archive.readable ? await unwritableCaches() : [];
+  return [archiveWarning(archive), cacheWarning(caches)].filter(Boolean);
+}
+
+module.exports = {
+  archiveStatus, archiveWarning, unwritableCaches, cacheWarning, startupWarnings,
+};

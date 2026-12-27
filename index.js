@@ -2,7 +2,7 @@ const express = require("express");
 const cors = require('cors');
 const dotenv = require("dotenv").config();
 const { startCronJobs } = require("./utils/cron");
-const { archiveStatus, archiveWarning } = require("./utils/mediaHealth");
+const { startupWarnings } = require("./utils/mediaHealth");
 const { closeOnSigterm } = require("./utils/shutdown");
 const app = express();
 const port = process.env.PORT || 4000;
@@ -56,8 +56,7 @@ const server = app.listen(port, async () => {
   // fatal: this process also serves the travel app, and an SMB share that is
   // slow to come back after a host reboot is a normal morning — exiting would
   // turn a degraded gallery into an outage of everything.
-  const warning = archiveWarning(await archiveStatus());
-  if (warning) console.warn(warning);
+  for (const warning of await startupWarnings()) console.warn(warning);
 });
 
 // Node ends any request that has not finished arriving within five minutes

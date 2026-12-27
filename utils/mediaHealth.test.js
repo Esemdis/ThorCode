@@ -1,8 +1,12 @@
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import {
+  describe, it, expect, beforeEach, afterEach, vi,
+} from 'vitest';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { archiveStatus, archiveWarning } from './mediaHealth.js';
+import {
+  archiveStatus, archiveWarning, unwritableCaches, cacheWarning, startupWarnings,
+} from './mediaHealth.js';
 
 const ORIGINAL_ROOT = process.env.MEDIA_ROOT;
 
@@ -74,5 +78,109 @@ describe('archiveWarning', () => {
   it('says so plainly when MEDIA_ROOT was never set', () => {
     expect(archiveWarning({ root: null, readable: false, reason: 'unconfigured' }))
       .toMatch(/MEDIA_ROOT is not set/);
+  });
+});
+
+// Answered by a stub rather than chmod: root ignores permission bits, and CI
+// or a container may well run this as root.
+const denyCacheAccess = (denied, bit = fs.constants.W_OK) => {
+  const realAccess = fs.access;
+  return vi.spyOn(fs, 'access').mockImplementation(async (p, mode) => {
+    await realAccess(p);
+    if (p === denied && mode & bit) {
+      throw Object.assign(new Error('permission denied'), { code: 'EACCES' });
+    }
+  });
+};
+
+describe('unwritableCaches', () => {
+  beforeEach(() => { process.env.MEDIA_ROOT = tmp; });
+  afterEach(() => { vi.restoreAllMocks(); });
+
+  it('finds nothing wrong when the caches can be written, or can still be made', async () => {
+    await fs.mkdir(path.join(tmp, 'cache', 'thumbs'), { recursive: true });
+    expect(await unwritableCaches()).toEqual([]);
+  });
+
+  it('names a cache folder it may write to but not enter', async () => {
+    const dir = path.join(tmp, 'cache', 'public');
+    await fs.mkdir(dir, { recursive: true });
+    denyCacheAccess(dir, fs.constants.X_OK);
+    expect(await unwritableCaches()).toMatchObject([{ dir, reason: 'EACCES' }]);
+  });
+
+  // One case per folder, so leaving one out of the check fails here.
+  it.each([
+    ['thumbs', 'new photo thumbnails'],
+    ['display', 'photos not opened before'],
+    ['clips', 'new shared moments'],
+    ['public', 'share links, album videos and album downloads not opened before'],
+  ])('names cache/%s and only what that folder breaks', async (name, breaks) => {
+    const dir = path.join(tmp, 'cache', name);
+    await fs.mkdir(dir, { recursive: true });
+    denyCacheAccess(dir);
+    expect(await unwritableCaches()).toEqual([{ dir, reason: 'EACCES', breaks: [breaks] }]);
+  });
+
+  it('names the locked parent once, with everything it breaks, when the caches do not exist yet', async () => {
+    const dir = path.join(tmp, 'cache');
+    await fs.mkdir(dir);
+    denyCacheAccess(dir);
+    const blocked = await unwritableCaches();
+    expect(blocked).toEqual([{ dir, reason: 'EACCES', breaks: expect.any(Array) }]);
+    expect(blocked[0].breaks).toHaveLength(4);
+  });
+});
+
+describe('cacheWarning', () => {
+  it('stays quiet when every cache can be written', () => {
+    expect(cacheWarning([])).toBeNull();
+  });
+
+  it('puts each folder beside what it breaks', () => {
+    const said = cacheWarning([
+      { dir: '/media/cache/thumbs', reason: 'EACCES', breaks: ['new photo thumbnails'] },
+      { dir: '/media/cache/public', reason: 'EROFS', breaks: ['share links'] },
+    ]);
+    expect(said).toContain('/media/cache/thumbs (EACCES; breaks new photo thumbnails)');
+    expect(said).toContain('/media/cache/public (EROFS; breaks share links)');
+    expect(said).toMatch(/then restart/);
+  });
+});
+
+describe('startupWarnings', () => {
+  const lockedCache = async () => {
+    const dir = path.join(tmp, 'cache', 'public');
+    await fs.mkdir(dir, { recursive: true });
+    denyCacheAccess(dir);
+    process.env.MEDIA_ROOT = tmp;
+  };
+  afterEach(() => { vi.restoreAllMocks(); });
+
+  it('says nothing when the archive is there and the caches can be written', async () => {
+    process.env.MEDIA_ROOT = tmp;
+    await fs.mkdir(path.join(tmp, 'archive', 'owner'), { recursive: true });
+    expect(await startupWarnings()).toEqual([]);
+  });
+
+  it('warns about a locked cache though the archive is fine', async () => {
+    await fs.mkdir(path.join(tmp, 'archive', 'owner'), { recursive: true });
+    await lockedCache();
+    expect(await startupWarnings()).toEqual([expect.stringMatching(/cannot write to .*public/)]);
+  });
+
+  it('leaves the caches out until the archive can be read', async () => {
+    await lockedCache();
+    expect(await startupWarnings()).toEqual([expect.stringMatching(/unreadable \(missing\)/)]);
+  });
+
+  it('answers rather than throwing when MEDIA_ROOT is unset', async () => {
+    delete process.env.MEDIA_ROOT;
+    expect(await startupWarnings()).toEqual([expect.stringMatching(/MEDIA_ROOT is not set/)]);
+  });
+
+  it('is what the server logs when it starts', async () => {
+    const source = await fs.readFile(new URL('../index.js', import.meta.url), 'utf8');
+    expect(source).toMatch(/for \(const warning of await startupWarnings\(\)\) console\.warn\(warning\)/);
   });
 });
