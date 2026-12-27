@@ -1,7 +1,9 @@
 import {
   describe, it, expect, beforeEach, afterEach, vi,
 } from 'vitest';
-import { mkdtemp, writeFile, access, readdir, mkdir } from 'node:fs/promises';
+import {
+  mkdtemp, writeFile, access, readdir, mkdir, symlink, unlink,
+} from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import sharp from 'sharp';
@@ -258,24 +260,23 @@ describe('concurrent renders (THO-979)', () => {
     vi.restoreAllMocks();
   });
 
-  // Counts only renders into the cache: every render writes to a `.tmp` name
-  // first, while the fixtures these tests build write straight to a `.jpg`.
+  // Counts only renders into the cache: the fixtures these tests build come from
+  // the ESM class above.
   // Renders wait behind the gate until it is opened, so a test can look at how
   // many have started while they are all still running.
   function gatedRendersTho979({ open = false } = {}) {
-    const realToFile = sharpCjsTho979.prototype.toFile;
+    const realToBuffer = sharpCjsTho979.prototype.toBuffer;
     const gate = {};
     gate.open = new Promise((resolve) => { gate.release = resolve; });
     if (open) gate.release();
     const state = { started: 0, running: 0, most: 0 };
-    vi.spyOn(sharpCjsTho979.prototype, 'toFile').mockImplementation(async function toFileTho979(file, ...rest) {
-      if (!String(file).endsWith('.tmp')) return realToFile.call(this, file, ...rest);
+    vi.spyOn(sharpCjsTho979.prototype, 'toBuffer').mockImplementation(async function toBufferTho979(...args) {
       state.started += 1;
       state.running += 1;
       state.most = Math.max(state.most, state.running);
       try {
         await gate.open;
-        return await realToFile.call(this, file, ...rest);
+        return await realToBuffer.call(this, ...args);
       } finally {
         state.running -= 1;
       }
@@ -418,9 +419,26 @@ describe('concurrent renders (THO-979)', () => {
     await writeFile(folder, '');
 
     await expect(ensureThumb({ absPath, kind: 'PHOTO', sha256: 'blocked' })).rejects.toThrow();
-    await (await import('node:fs/promises')).unlink(folder);
+    await unlink(folder);
     const out = await ensureThumb({ absPath, kind: 'PHOTO', sha256: 'blocked' });
     await expect(access(out)).resolves.toBeUndefined();
+  });
+
+  it.each([
+    ['thumbs', (absPath) => ensureThumb({ absPath, kind: 'PHOTO', sha256: 'unwritable' })],
+    ['display', (absPath) => ensureDisplay({ absPath, sha256: 'unwritable' })],
+  ])('tries again at once when the %s folder could not be written to (THO-1364)', async (name, render) => {
+    // The folder exists, so making it succeeds and only the write fails. It
+    // points into /proc because nobody can create a file there, root included,
+    // and a chmod would not stop a test that runs as root.
+    const absPath = await aPhoto();
+    const folder = join(root, 'cache', name);
+    await mkdir(dirname(folder), { recursive: true });
+    await symlink('/proc', folder);
+
+    await expect(render(absPath)).rejects.toThrow();
+    await unlink(folder);
+    await expect(access(await render(absPath))).resolves.toBeUndefined();
   });
 
   it('keeps remembered failures bounded, forgetting the oldest first', async () => {
