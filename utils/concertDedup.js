@@ -204,10 +204,17 @@ function wordsOf(value) {
     .split(/[^\p{L}\p{N}]+/u).filter(Boolean);
 }
 
+// What a building is called, as a word or the end of one: "Festival Hall",
+// "Festival Theatre" and "Festivalhalle" are rooms.
+const BUILDING = /(?:hall|halle|hallen|saal|theatre|theater|centre|center|house|haus|pavilion|club|studio)$/;
+
 /** Whether a name says festival. By the word: Festsaal and Manifesto are rooms. */
 function saysFestival(words) {
-  return words.some((word, i) => word.endsWith('fest') || word.startsWith('festival')
-    || word === 'meeting' || word === 'openair' || (word === 'open' && words[i + 1] === 'air'));
+  return words.some((word, i) => {
+    const next = words[i + 1] ?? '';
+    return word.endsWith('fest') || word === 'openair' || (word === 'open' && next === 'air')
+      || (word === 'meeting' && next === '') || (word.startsWith('festival') && !BUILDING.test(word) && !BUILDING.test(next));
+  });
 }
 
 /**
@@ -218,10 +225,11 @@ function saysFestival(words) {
  */
 function namesRoomOf(label, row) {
   if (row.venue && venueSimilarity(label, row.venue) >= VENUE_SIM) return true;
-  const [words, room, city] = [label, row.venue, row.city].map(wordsOf);
-  if (saysFestival([...words, ...room])) return false;
-  return words.some((word) => room.includes(word))
-    && words.every((word) => room.includes(word) || city.includes(word));
+  const [words, venue, city] = [label, row.venue, row.city].map(wordsOf);
+  if (saysFestival(venue)) return false;
+  const room = new Set(venue);
+  const place = new Set([...venue, ...city]);
+  return words.some((word) => room.has(word)) && words.every((word) => place.has(word));
 }
 
 /** Whether a title is "Band @ Room" or "Band at Room". */
@@ -230,7 +238,9 @@ function titledForRoom(row) {
   const at = name.includes(' @ ') ? name.indexOf(' @ ') + 3 : name.toLowerCase().indexOf(' at ') + 4;
   if (at < 4) return false;
   const label = name.slice(at);
-  return !saysFestival(wordsOf(label)) && namesRoomOf(label, row);
+  // Asked here too, since a label close enough to its venue is taken as the
+  // room before the words are looked at: "Sweden Rock" at "Sweden Rock Festival".
+  return !saysFestival(wordsOf(label)) && !saysFestival(wordsOf(row.venue)) && namesRoomOf(label, row);
 }
 
 /**

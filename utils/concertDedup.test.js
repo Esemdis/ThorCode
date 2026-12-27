@@ -1306,9 +1306,12 @@ describe('checkDuplicateConcert and one night linked to different acts (THO-1361
   it('knows the room when the title and the venue write it differently', async () => {
     for (const [room, venue] of [
       ['O2 Ritz', 'O2 Ritz Manchester'], ['O2 Ritz Manchester', 'O2 Ritz'], ['Debaser', 'Debaser Strand'],
-      ['Fallan', 'Fållan Stora Scenen'], ['Festsaal', 'Festsaal Kreuzberg'], ['Дом', 'Дом культуры'], ['O2 Ritz\n', 'O2 Ritz'],
+      ['Fallan', 'Fållan Stora Scenen'], ['Festsaal', 'Festsaal Kreuzberg'],
+      ['Festival Hall', 'Festival Hall'], ['Royal Festival Hall', 'Royal Festival Hall London'], ['Meeting Point', 'Meeting Point'],
+      ['Festivalhalle Durlach', 'Festivalhalle Durlach'], ['The Meeting House', 'The Meeting House'], ['Open House', 'Open House'],
+      ['Дом', 'Дом культуры'], ['O2 Ritz\n', 'O2 Ritz'],
     ]) {
-      for (const at of ['@', 'at']) {
+      for (const at of ['@', 'at', 'AT']) {
         expect(await pairTho1361(
           northlaneAt({ title: `Northlane ${at} ${room}`, venue }),
           opethAt({ title: `Opeth ${at} ${room}`, venue, day: 26 }),
@@ -1333,11 +1336,26 @@ describe('checkDuplicateConcert and one night linked to different acts (THO-1361
       ['Resurrection Fest', ['Resurrection Fest', 'Resurrection Fest']], ['Wacken Open Air', ['Festivalgelände', 'Festivalgelände']],
       ['Manchester Metal Weekend', ['Main Stage', 'Main Stage']],
       ['Center Stage Weekender', ['Main Stage', 'Main Stage']], ['Copenhell', ['Copenhell Festivalplads', 'Copenhell Festivalplads']],
+      ['Sweden Rock', ['Sweden Rock Festival', 'Sweden Rock Festival']], ['Summer Breeze', ['Summer Breeze Open Air', 'Summer Breeze Open Air']],
+      ['Resurrection Fest', ['Resurrection', 'Resurrection']], ['Summer Breeze', ['Summer Breeze Openair', 'Summer Breeze Openair']],
+      ['Openair Gampel', ['Openair Gampel', 'Openair Gampel']],
     ]) {
       expect(await pairTho1361(
         northlaneAt({ title: `Northlane @ ${event}`, venue: venues[0] }), opethAt({ title: `Opeth @ ${event}`, venue: venues[1], day: 23 }),
       ), event).toBe(true);
     }
+  });
+
+  it('flags the days of a festival whose venue says it is one, as before', async () => {
+    const day = (id, band, date) => ({
+      ...storedVana({ id, name: `${band} @ Wacken`, venue: 'Wacken Open Air', concert_date: new Date(date) }),
+      bands: [{ band: id, band_rel: { name: band } }],
+    });
+    const concert = { ...day(undefined, 'Opeth', '2027-04-23T19:00:00Z'), concert_date: '2027-04-23T19:00:00Z' };
+    await checkDuplicateConcert({
+      concert, bandIds: [9], bandNames: ['Opeth'], tx: txTho1361([day(1, 'Northlane', '2027-04-22T19:00:00Z')]),
+    });
+    expect(concert.festival).toBe(true);
   });
 
   it('knows a long or misspelled room, on either kind of title', async () => {
