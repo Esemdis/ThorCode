@@ -57,6 +57,18 @@ describe('runChild (THO-1101)', () => {
     const [bin, argv] = nodeTho1101('console.error("one\\ntwo\\nthree\\nfour"); process.exit(3)');
     await expect(runChild(bin, argv)).rejects.toThrow(/exited 3: two \/ three \/ four$/);
   });
+
+  it('keeps the line that says why when the one after it repeats', async () => {
+    const [bin, argv] = nodeTho1101('console.error("why\\n" + "again\\n".repeat(15)); process.exit(1)');
+    await expect(runChild(bin, argv)).rejects.toThrow(/exited 1: why \/ again$/);
+  });
+
+  it('keeps the error that ended it behind a flood of warnings', async () => {
+    const [bin, argv] = nodeTho1101(
+      'for (let i = 0; i < 5000; i++) console.error("warning " + i); console.error("the error"); process.exitCode = 1',
+    );
+    await expect(runChild(bin, argv)).rejects.toThrow(/ \/ the error$/);
+  });
 });
 
 describe('the rendition image (THO-1101)', () => {

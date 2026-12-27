@@ -26,6 +26,13 @@ const describeLimit = (ms) => (ms >= 60_000
   ? `${Math.round(ms / 60_000)} min`
   : `${Math.round(ms / 1000)} s`);
 
+// How much of each end of a child's stderr is kept, in characters.
+const STDERR_KEEP = 4000;
+
+// The last three different lines. One line repeated would otherwise push out
+// the one before it that says why.
+const lastLines = (text) => [...new Set(text.trim().split('\n'))].slice(-3).join(' / ');
+
 /**
  * Run a child process, resolving with its stdout. Rejects with its stderr, or
  * with "timed out after N min" when it ran past `timeoutMs`.
@@ -69,9 +76,16 @@ function runChild(bin, argv, {
     }
 
     if (wantStdout) child.stdout.on('data', (d) => { out += d.toString(); });
-    // Bounded: a failing encode can produce megabytes of the same line, and the
-    // first part is what says why.
-    child.stderr.on('data', (d) => { if (stderr.length < 4000) stderr += d.toString(); });
+    // Bounded, since a failing encode can produce megabytes of the same line,
+    // but both ends are kept: ffmpeg logs warnings as well, and enough of them
+    // up front would otherwise crowd out the error that ended it.
+    let stderrTail = '';
+    child.stderr.on('data', (d) => {
+      const text = d.toString();
+      const room = Math.max(0, STDERR_KEEP - stderr.length);
+      stderr += text.slice(0, room);
+      stderrTail = (stderrTail + text.slice(room)).slice(-STDERR_KEEP);
+    });
     child.on('error', (err) => { clearTimers(); onChild(null); reject(err); });
     child.on('close', (code, signal) => {
       clearTimers();
@@ -83,7 +97,7 @@ function runChild(bin, argv, {
       if (code === 0) return resolve(out);
       return reject(new Error(signal
         ? `${name} killed by ${signal}`
-        : `${name} exited ${code}: ${stderr.trim().split('\n').slice(-3).join(' / ') || 'no output'}`));
+        : `${name} exited ${code}: ${lastLines(stderr + stderrTail) || 'no output'}`));
     });
   });
 }
