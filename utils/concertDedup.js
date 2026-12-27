@@ -204,22 +204,33 @@ function wordsOf(value) {
     .split(/[^\p{L}\p{N}]+/u).filter(Boolean);
 }
 
+/** Whether a name says festival. By the word: Festsaal and Manifesto are rooms. */
+function saysFestival(words) {
+  return words.some((word, i) => word.endsWith('fest') || word.startsWith('festival')
+    || word === 'meeting' || word === 'openair' || (word === 'open' && words[i + 1] === 'air'));
+}
+
 /**
- * Whether a label is the row's own room, or its city, rather than an event. The
- * two are often written differently: "O2 Ritz" is at "O2 Ritz Manchester", and
- * "O2 Ritz Manchester" at "O2 Ritz".
+ * Whether a label is the row's own room rather than an event. The two are often
+ * written differently: "O2 Ritz" is at "O2 Ritz Manchester", and "O2 Ritz
+ * Manchester" at "O2 Ritz". The city alone is no room, and neither is
+ * "Wacken" at "Wacken Open Air": festivals are named for both.
  */
 function namesRoomOf(label, row) {
   if (row.venue && venueSimilarity(label, row.venue) >= VENUE_SIM) return true;
-  const known = new Set([...wordsOf(row.venue), ...wordsOf(row.city)]);
-  const words = wordsOf(label);
-  return words.length > 0 && words.every((word) => known.has(word));
+  const [words, room, city] = [label, row.venue, row.city].map(wordsOf);
+  if (saysFestival([...words, ...room])) return false;
+  return words.some((word) => room.includes(word))
+    && words.every((word) => room.includes(word) || city.includes(word));
 }
 
 /** Whether a title is "Band @ Room" or "Band at Room". */
 function titledForRoom(row) {
-  const [, label] = /^.*? @ (.+)$/i.exec(row.name || '') ?? /^.*? at (.+)$/i.exec(row.name || '') ?? [];
-  return Boolean(label) && namesRoomOf(label, row);
+  const name = row.name || '';
+  const at = name.includes(' @ ') ? name.indexOf(' @ ') + 3 : name.toLowerCase().indexOf(' at ') + 4;
+  if (at < 4) return false;
+  const label = name.slice(at);
+  return !saysFestival(wordsOf(label)) && namesRoomOf(label, row);
 }
 
 /**

@@ -1306,7 +1306,7 @@ describe('checkDuplicateConcert and one night linked to different acts (THO-1361
   it('knows the room when the title and the venue write it differently', async () => {
     for (const [room, venue] of [
       ['O2 Ritz', 'O2 Ritz Manchester'], ['O2 Ritz Manchester', 'O2 Ritz'], ['Debaser', 'Debaser Strand'],
-      ['Manchester', 'O2 Ritz'], ['Дом', 'Дом культуры'],
+      ['Fallan', 'Fållan Stora Scenen'], ['Festsaal', 'Festsaal Kreuzberg'], ['Дом', 'Дом культуры'], ['O2 Ritz\n', 'O2 Ritz'],
     ]) {
       for (const at of ['@', 'at']) {
         expect(await pairTho1361(
@@ -1324,6 +1324,19 @@ describe('checkDuplicateConcert and one night linked to different acts (THO-1361
     // One source's two days, or two days between them, are two shows.
     expect(await pairTho1361(northlaneAt(), opethAt({ day: 23, lineup }))).toBe(false);
     expect(await pairTho1361(northlaneAt(), opethAt({ day: 24, source: 'songkick', lineup }))).toBe(false);
+  });
+
+  it('does not take a festival for a room because it is named for its town or its grounds', async () => {
+    for (const [event, venues] of [
+      ['Manchester', ['Orange Stage', 'Arena']], ['Wacken', ['Wacken Open Air', 'Wacken Open Air']],
+      ['Hellfest', ['Hellfest Grounds', 'Hellfest Grounds']], ['Graspop', ['Graspop Metal Meeting', 'Graspop Metal Meeting']],
+      ['Resurrection Fest', ['Resurrection Fest', 'Resurrection Fest']], ['Wacken Open Air', ['Festivalgelände', 'Festivalgelände']],
+      ['Manchester Metal Weekend', ['Main Stage', 'Main Stage']],
+    ]) {
+      expect(await pairTho1361(
+        northlaneAt({ title: `Northlane @ ${event}`, venue: venues[0] }), opethAt({ title: `Opeth @ ${event}`, venue: venues[1], day: 23 }),
+      ), event).toBe(true);
+    }
   });
 
   it('knows a long or misspelled room, on either kind of title', async () => {

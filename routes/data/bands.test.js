@@ -515,6 +515,24 @@ describe('POST /bulk', () => {
       expect(written()[0]).not.toHaveProperty('url');
     });
 
+    it('takes a new title along with a new venue when the old one named the room it left (THO-1361)', async () => {
+      const toCirkus = { concert_date: '2030-05-01T19:00:00Z', venue: 'Cirkus', latitude: '59.3247', longitude: '18.0991' };
+      const nameAfter = async (was, now, move = toCirkus) => {
+        prisma.concert.update.mockClear();
+        prisma.concert.findUnique.mockResolvedValue(stored({ name: was }));
+        await ingest(again({ ...move, name: now }));
+        return written()[0]?.name;
+      };
+
+      expect(await nameAfter('Gojira @ Annexet', 'Gojira @ Cirkus')).toBe('Gojira @ Cirkus');
+      // An event keeps its name wherever it is held, and a listing with no
+      // title never clears one.
+      expect(await nameAfter('Metal Night', 'Gojira @ Cirkus')).toBeUndefined();
+      expect(await nameAfter('Gojira @ Annexet', null)).toBeUndefined();
+      // Another day in the same room is still in the room it is named for.
+      expect(await nameAfter('Gojira @ Annexet', 'Gojira @ Globen Annexet', { concert_date: '2030-05-02T19:00:00Z' })).toBeUndefined();
+    });
+
     it('takes the new city along when the venue moves to another one (THO-1319)', async () => {
       prisma.concert.findUnique.mockResolvedValue(stored());
       prisma.city.findMany.mockResolvedValue([]);
