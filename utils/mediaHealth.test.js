@@ -144,7 +144,8 @@ describe('cacheWarning', () => {
     ]);
     expect(said).toContain('/media/cache/thumbs (EACCES; breaks new photo thumbnails)');
     expect(said).toContain('/media/cache/public (EROFS; breaks share links)');
-    expect(said).toMatch(/then restart/);
+    // Nothing that failed to be written is remembered, so the fix is enough (THO-1364).
+    expect(said).not.toMatch(/restart/);
   });
 });
 

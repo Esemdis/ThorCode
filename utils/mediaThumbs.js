@@ -24,7 +24,9 @@
  * question the browser had already answered by playing the file.
  */
 
-const { mkdir, rename, unlink, access } = require('node:fs/promises');
+const {
+  mkdir, rename, unlink, access, writeFile,
+} = require('node:fs/promises');
 const path = require('node:path');
 const { randomUUID } = require('node:crypto');
 const sharp = require('sharp');
@@ -105,8 +107,8 @@ const MAX_REMEMBERED_FAILURES = 500;
 const failedRenders = new Map();
 
 // Errors that came out of sharp's own pipeline. Only these say something about
-// the file; a mkdir or rename failure is the server's, and remembering it would
-// hide a good photo for ten minutes.
+// the file; a mkdir, write or rename failure is the server's, and remembering it
+// would hide a good photo for ten minutes.
 const decodeFailures = new WeakSet();
 
 function rememberedFailure(target) {
@@ -146,6 +148,11 @@ function missingOriginal(absPath) {
 // In-process callers for one cached copy now share a single render (renderOnce),
 // but storePoster and a second process still can race.
 //
+// sharp renders to memory and the file is written here, rather than by sharp's
+// own toFile: a folder it cannot write to would come out of the same call as a
+// photo it cannot decode, and be remembered as one (THO-1364). What is held is
+// one finished WebP per render slot, not the decoded picture.
+//
 // The timeout is what keeps a decode that hangs from holding a render slot
 // forever; it rejects like any decode failure and is remembered as one.
 //
@@ -156,17 +163,19 @@ async function writeWebp(bufferOrPath, target, { resize, quality } = THUMB_OUTPU
   const temp = `${target}.${process.pid}.${randomUUID()}.tmp`;
   await mkdir(path.dirname(target), { recursive: true });
   try {
+    let webp;
     try {
-      await sharp(bufferOrPath)
+      webp = await sharp(bufferOrPath)
         .timeout({ seconds: 60 })
         .rotate()
         .resize(resize)
         .webp({ quality })
-        .toFile(temp);
+        .toBuffer();
     } catch (err) {
       if (err && typeof err === 'object') decodeFailures.add(err);
       throw err;
     }
+    await writeFile(temp, webp);
     await rename(temp, target);
     return target;
   } catch (err) {

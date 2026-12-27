@@ -135,10 +135,8 @@ function cacheWarning(blocked) {
   const where = blocked
     .map(({ dir, reason, breaks }) => `${dir} (${reason}; breaks ${breaks.join(', ')})`)
     .join('; ');
-  // A restart, because a photo whose copy could not be written is remembered as
-  // failed for ten minutes (mediaThumbs.js), so a fix can look like it did nothing.
-  return `[media] cannot write to ${where}. These answer 500. Fix who owns the media share, then`
-    + ' restart: see "The Unraid container template" in docs/concert-media-runbook.md.';
+  return `[media] cannot write to ${where}. These answer 500. Fix who owns the media share:`
+    + ' see "The Unraid container template" in docs/concert-media-runbook.md.';
 }
 
 /**
