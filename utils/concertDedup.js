@@ -698,14 +698,17 @@ function sameEvent(a, b) {
   if (!a.name || !b.name || !a.venue || !b.venue) return false;
   const gap = dayGap(a.concert_date, b.concert_date);
   if (!(gap <= WINDOW_DAYS)) return false;
-  // Two "Band @ Venue" fallbacks match on any night of a run in that room. Held
-  // to the rules ingest stored them by: one source's two days are two nights,
-  // two sources' reports a day apart are one show slipped over midnight.
-  if (isFallbackName(a.name) && isFallbackName(b.name) && !a.festival && !b.festival
+  // Only a festival is one event over several days. Any other title, "Band @
+  // Venue" or the band's own name, is the same on every night of a run in that
+  // room. Held to the rules ingest stored them by: one source's two days are
+  // two nights, two sources' reports a day apart are one show slipped over
+  // midnight.
+  if (!a.festival && !b.festival
     && (gap > SLIP_DAYS || (gap > 0 && !!a.source && a.source === b.source))) return false;
-  return venueSimilarity(a.venue, b.venue) >= VENUE_SIM
-    && stringSimilarity(a.name, b.name) >= NAME_SIM
-    && nearby(a, b);
+  // The place first, being the cheapest to rule out.
+  return nearby(a, b)
+    && venueSimilarity(a.venue, b.venue) >= VENUE_SIM
+    && stringSimilarity(a.name, b.name) >= NAME_SIM;
 }
 
 /**
@@ -737,10 +740,19 @@ function sameNight(a, b) {
   return namesOneOn(a, b) || namesOneOn(b, a);
 }
 
+// A row's bill is read once per row it is compared with, and a festival's runs
+// to a hundred names. Rows are replaced on a merge, never changed in place.
+const billsRead = new WeakMap();
+
 /** Every name on a row's bill, linked to a band or not, in canonical form. */
 function billedActs(row) {
-  const names = [...(row.participating_bands ?? []).map((band) => band.name), ...billNames(row.metadata)];
-  return new Set(names.map(canonicalBandName).filter(Boolean));
+  let bill = billsRead.get(row);
+  if (!bill) {
+    const names = [...(row.participating_bands ?? []).map((band) => band.name), ...billNames(row.metadata)];
+    bill = new Set(names.map(canonicalBandName).filter(Boolean));
+    billsRead.set(row, bill);
+  }
+  return bill;
 }
 
 /**
@@ -768,9 +780,10 @@ function mergeRows(base, other) {
     participating_bands: bands,
     metadata: names.length > 0 ? JSON.stringify(names) : winner.metadata ?? loser.metadata ?? null,
     // As foldSourceInto has it: every site that listed the show, and sold out
-    // if either says so. Only where the caller read them.
+    // if either says so. Not across days: one day of a festival selling out
+    // says nothing about the day this row is kept for.
     ...((winner.sources || loser.sources) && { sources: unionSources(sourcesOf(winner), sourcesOf(loser)) }),
-    ...(loser.sold_out && { sold_out: true, on_sale: false }),
+    ...(loser.sold_out && dayGap(winner.concert_date, loser.concert_date) === 0 && { sold_out: true, on_sale: false }),
   };
 
   // A published time beats no time, and brings its source with it for the same
@@ -787,7 +800,9 @@ function mergeRows(base, other) {
  *
  * Input: concerts already deduplicated by DB id. A row is merged into the first
  * kept row it is one event or one night with, rather than dropped, so a band
- * linked only to the row that loses still appears on the bill.
+ * linked only to the row that loses still appears on the bill. It can be the
+ * full bill that shows two kept rows, each linked to one support, to be one
+ * night, so every kept row it matches is folded in.
  */
 function deduplicateConcerts(concerts) {
   const kept = [];
@@ -805,20 +820,26 @@ function deduplicateConcerts(concerts) {
 
   for (const concert of concerts) {
     const key = dayKey(concert.concert_date);
-    const at = around(key).find((index) => sameEvent(kept[index], concert) || sameNight(kept[index], concert));
+    const [at, ...rest] = around(key).filter((index) => kept[index]
+      && (sameEvent(kept[index], concert) || sameNight(kept[index], concert)));
     if (at !== undefined) {
       kept[at] = mergeRows(kept[at], concert);
+      for (const index of rest) {
+        kept[at] = mergeRows(kept[at], kept[index]);
+        kept[index] = null;
+      }
       continue;
     }
     if (!byDay.has(key)) byDay.set(key, []);
     byDay.get(key).push(kept.length);
     kept.push({ ...concert });
   }
-  return kept;
+  return kept.filter(Boolean);
 }
 
 module.exports = {
   billedActs,
+  isFallbackName,
   // Shared by other modules for fuzzy matching
   haversineKm,
   hasTimeOfDay,

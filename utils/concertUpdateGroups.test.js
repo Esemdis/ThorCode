@@ -199,7 +199,6 @@ describe('groupConcertsByBand and one tour whose dates list different bills (THO
     expect(groups).toHaveLength(1);
     expect(names(groups[0])).toEqual(['Cenobia', 'Northlane', 'Vana']);
     expect(groups[0].count).toBe(5);
-    expect(groups[0].key).toBe('1+2+3');
   });
 
   it('finds the tour from two shared acts when the titles say nothing', () => {
@@ -253,13 +252,113 @@ describe('groupConcertsByBand and one tour whose dates list different bills (THO
     expect(groups).toHaveLength(2);
   });
 
-  it('never gives two groups one key', () => {
+  it('keeps a festival and a later tour with the same bands out of the tour', () => {
     const groups = groupConcertsByBand([
       night(1, '2027-04-21', [northlane]),
       night(2, '2027-04-22', [vana]),
       night(3, '2027-07-01', [northlane, vana], { festival: true, name: 'Some Fest' }),
+      night(4, '2027-10-21', [northlane]),
+      night(5, '2027-10-22', [vana]),
     ]);
 
-    expect(groups.map((g) => g.key)).toEqual(['1+2']);
+    expect(groups.map((g) => g.concerts.map((c) => c.id)).sort()).toEqual([[1, 2], [3], [4, 5]]);
+    expect(new Set(groups.map((g) => g.key)).size).toBe(3);
+  });
+
+  it("keeps one headliner's back-to-back tours apart, and gives a date alone to the nearer", () => {
+    const loathe = band(4, 'Loathe');
+    const groups = groupConcertsByBand([
+      night(1, '2027-04-21', [northlane, vana]),
+      night(2, '2027-04-24', [northlane, vana]),
+      night(3, '2027-04-26', [northlane]),
+      night(4, '2027-05-15', [northlane, loathe]),
+      night(5, '2027-05-20', [northlane, loathe]),
+    ]);
+
+    expect(groups.map((g) => g.concerts.map((c) => c.id)).sort()).toEqual([[1, 2, 3], [4, 5]]);
+  });
+
+  it("does not take the support's own listing of a tour date for a headliner", () => {
+    const groups = groupConcertsByBand([
+      night(1, '2027-04-21', [northlane, vana]),
+      night(2, '2027-04-22', [northlane, vana], { name: 'Vana' }),
+      night(3, '2027-05-10', [vana], { name: 'Vana' }),
+      night(4, '2027-05-12', [vana], { name: 'Vana' }),
+    ]);
+
+    expect(groups.map((g) => g.count)).toEqual([2, 2]);
+  });
+
+  it('reads the band out of a "Band @ Venue" title', () => {
+    const groups = groupConcertsByBand([
+      night(1, '2027-04-21', [northlane], { name: 'Northlane @ Garage' }),
+      night(2, '2027-04-22', [vana], { name: 'Northlane at Ritz' }),
+      night(3, '2027-04-23', [northlane, vana, cenobia], { name: 'Northlane @ Koko' }),
+    ]);
+
+    expect(groups.map((g) => g.count)).toEqual([3]);
+  });
+
+  it('joins dates up to 30 days apart and no further', () => {
+    const joined = (date) => groupConcertsByBand([
+      night(1, '2027-04-01', [northlane, vana]), night(2, date, [northlane, vana, cenobia]),
+    ]).length === 1;
+
+    expect(joined('2027-05-01')).toBe(true);
+    expect(joined('2027-05-02')).toBe(false);
+  });
+
+  it('keeps two headliners apart who take the same supports out, dates mixed or not', () => {
+    const architects = (id, date) => night(id, date, [vana, cenobia], {
+      name: 'Architects', metadata: '["Architects","Vana","Cenobia"]',
+    });
+    const groups = groupConcertsByBand([
+      night(1, '2027-04-21', [northlane, vana, cenobia]),
+      architects(2, '2027-04-23'),
+      night(3, '2027-04-25', [northlane, vana, cenobia]),
+      architects(4, '2027-05-05'),
+    ]);
+
+    expect(groups.map((g) => g.concerts.map((c) => c.id)).sort()).toEqual([[1, 3], [2, 4]]);
+  });
+
+  it('finds a tour whose headliner you do not follow, from its title', () => {
+    const groups = groupConcertsByBand([
+      night(1, '2027-04-21', [vana], { name: 'Architects' }),
+      night(2, '2027-04-22', [vana, cenobia], { name: 'Architects', metadata: '["Architects"]' }),
+      night(3, '2027-04-23', [cenobia], { name: 'Architects' }),
+    ]);
+
+    expect(groups.map((g) => g.count)).toEqual([3]);
+  });
+
+  it('chains dates by when they are played, not by the order they arrive in', () => {
+    const groups = groupConcertsByBand([
+      night(1, '2027-04-01', [northlane, vana]),
+      night(2, '2027-05-20', [northlane, vana, cenobia]),
+      night(3, '2027-04-25', [northlane, vana]),
+    ]);
+
+    expect(groups.map((g) => g.count)).toEqual([3]);
+  });
+
+  it('joins a tour with six on the bill', () => {
+    const six = JSON.stringify(['Northlane', 'Vana', 'A1', 'B2', 'C3', 'D4']);
+    const groups = groupConcertsByBand([
+      night(1, '2027-04-21', [northlane, vana]),
+      night(2, '2027-04-22', [vana], { metadata: six }),
+    ]);
+
+    expect(groups.map((g) => g.count)).toEqual([2]);
+  });
+
+  it('is headed by the band on most dates, and takes a show with no date yet', () => {
+    const groups = groupConcertsByBand([
+      night(1, '2027-04-21', [vana, northlane]),
+      night(2, '2027-04-22', [northlane]),
+      { ...night(3, '2027-04-22', [cenobia]), concert_date: null },
+    ]);
+
+    expect(groups.map((g) => g.bands.map((b) => b.name))).toEqual([['Northlane', 'Vana'], ['Cenobia']]);
   });
 });

@@ -2625,7 +2625,7 @@ describe('the Updates panel and one tour listed with different bills (THO-1359)'
 
     expect(res.status).toBe(200);
     expect(res.body.groups).toHaveLength(1);
-    expect(res.body.groups[0]).toMatchObject({ key: '1+2+3', count: 2 });
+    expect(res.body.groups[0]).toMatchObject({ count: 2 });
   });
 
   it('is the same group in /new, holding only followed bands with their tier', async () => {
@@ -2639,8 +2639,32 @@ describe('the Updates panel and one tour listed with different bills (THO-1359)'
     // Untouched, for a client that still groups these itself.
     expect(res.body.concerts).toHaveLength(3);
     expect(res.body.groups).toHaveLength(1);
-    expect(res.body.groups[0]).toMatchObject({ key: '1+2+3', count: 2 });
+    expect(res.body.groups[0]).toMatchObject({ count: 2 });
     expect(res.body.groups[0].bands).toContainEqual({ id: 3, name: 'Cenobia', tier: 'LOVE' });
+    const { select } = prisma.concertBandReference.findMany.mock.calls[0][0].include.concert_rel;
+    expect(select.sources).toBe(true);
+  });
+
+  it('caps neither the groups nor their shows in /new, which the badge counts', async () => {
+    const bandIds = Array.from({ length: 31 }, (_, i) => i + 100);
+    prisma.wishlist.findUnique.mockResolvedValue({
+      id: 7, user_id: 'user-1', last_active_at: null, bands: bandIds.map((band_id) => ({ band_id, tier: 'LIKE' })),
+    });
+    const day = 24 * 60 * 60 * 1000;
+    const showOf = (id, bandId, offset) => ({
+      ...glasgowRow, id, name: null, concert_date: new Date(Date.UTC(2099, 0, 1) + offset * day),
+      bands: [ref(bandId, `Band number ${bandId}`)],
+    });
+    const rows = [
+      ...bandIds.map((bandId, i) => showOf(i + 1, bandId, i)),
+      ...Array.from({ length: 51 }, (_, i) => showOf(i + 500, 100, i + 40)),
+    ];
+    prisma.concertBandReference.findMany.mockResolvedValue(rows.map((concert_rel) => ({ concert_rel })));
+
+    const res = await request(app).get('/wishlists/7/new?peek=1').set(...authHeader({ id: 'user-1' }));
+
+    expect(res.body.groups).toHaveLength(31);
+    expect(res.body.groups.find((g) => g.key === '100').concerts).toHaveLength(52);
   });
 });
 

@@ -1027,4 +1027,29 @@ describe('deduplicateConcerts and one night linked to different acts (THO-1359)'
 
     expect(merged).toMatchObject({ sources: ['bandsintown', 'songkick'], sold_out: true, on_sale: false });
   });
+
+  it('keeps two nights in one room titled after the band', () => {
+    expect(deduplicateConcerts([
+      theRest, { ...theRest, id: 3, source: 'bandsintown', concert_date: '2027-04-23T19:00:00Z' },
+      { ...theRest, id: 4, concert_date: '2027-04-25T19:00:00Z' },
+    ].map((row) => ({ ...row, source: 'bandsintown' })))).toHaveLength(3);
+  });
+
+  it('does not carry sold out from one festival day to another', () => {
+    const day = (id, date, sold_out) => ({
+      ...theRest, id, name: 'Big Fest', festival: true, concert_date: date, sold_out, on_sale: !sold_out,
+    });
+    const [merged] = deduplicateConcerts([day(1, '2027-06-19T12:00:00Z', false), day(2, '2027-06-18T12:00:00Z', true)]);
+
+    expect(merged).toMatchObject({ id: 1, sold_out: false, on_sale: true });
+  });
+
+  it('folds three rows of one night whatever order they come in', () => {
+    const cenobiaOnly = manchester({ id: 3, venue: 'Gorilla', name: 'Cenobia', participating_bands: [{ id: 3, name: 'Cenobia' }] });
+    const vanaRow = { ...vanaOnly, name: 'Vana' };
+    const fullBill = { ...theRest, metadata: '["Northlane","Vana","Cenobia"]' };
+    for (const order of [[vanaRow, cenobiaOnly, fullBill], [fullBill, vanaRow, cenobiaOnly], [vanaRow, fullBill, cenobiaOnly]]) {
+      expect(deduplicateConcerts(order)).toHaveLength(1);
+    }
+  });
 });
