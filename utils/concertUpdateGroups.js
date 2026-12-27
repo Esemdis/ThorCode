@@ -32,18 +32,32 @@ const MAX_TOUR_BILL = 6;
 const DEFAULT_MAX_GROUPS = 30;
 const DEFAULT_MAX_CONCERTS_PER_GROUP = 50;
 
-/** The act a title may name: all of it, or the band in "Band @ Venue". */
-function titleAct(concert) {
+/** What a title may name, canonically: all of it, and the band in "Band @ Venue". */
+function titleNames(concert) {
   const name = concert.name ?? '';
-  return canonicalBandName(isFallbackName(name) ? name.split(/ @ | at /i)[0] : name);
+  const names = isFallbackName(name) ? [name, name.split(/ @ | at /i)[0]] : [name];
+  return names.map(canonicalBandName).filter(Boolean);
+}
+
+/**
+ * The act a concert is titled after: one of `knownActs`, or an act on its own
+ * bill that the title opens with ("Northlane - Mirror Tour"). A title that is
+ * neither comes back as it is, since it may be a headliner no lineup lists.
+ * Null for no title.
+ */
+function titledAfter(concert, bill, knownActs) {
+  const names = titleNames(concert);
+  return names.find((name) => knownActs.has(name))
+    ?? [...bill].filter((act) => knownActs.has(act) && names[0]?.startsWith(act)).sort((a, b) => b.length - a.length)[0]
+    ?? names.at(-1) ?? null;
 }
 
 /** The act most of a tour's dates are titled after, or null when none leads. */
-function headlinerOf(dates, titles) {
+function headlinerOf(dates, titles, actsOn) {
   const counts = new Map();
   for (const date of dates) {
     const title = titles.get(date);
-    if (title) counts.set(title, (counts.get(title) ?? 0) + 1);
+    if (actsOn.get(date)?.includes(title)) counts.set(title, (counts.get(title) ?? 0) + 1);
   }
   const [first, second] = [...counts].sort((a, b) => b[1] - a[1]);
   return first && first[1] > (second?.[1] ?? 0) ? first[0] : null;
@@ -72,15 +86,15 @@ function splitIntoTours(concerts) {
   const billed = new Set([...bills.values()].flatMap((names) => [...names]));
   const knownActs = new Set([
     ...concerts.flatMap((c) => c.participating_bands.map((b) => canonicalBandName(b.name))),
-    ...concerts.map(titleAct).filter((title) => billed.has(title)),
+    ...concerts.flatMap(titleNames).filter((title) => billed.has(title)),
   ].filter(Boolean));
 
   const titles = new Map();
   const actsOn = new Map();
   for (const [concert, bill] of bills) {
     if (concert.festival || !concert.concert_date || bill.size > MAX_TOUR_BILL) continue;
-    const title = titleAct(concert);
-    titles.set(concert, knownActs.has(title) ? title : null);
+    const title = titledAfter(concert, bill, knownActs);
+    titles.set(concert, title);
     actsOn.set(concert, [...new Set([...bill, title])].filter((act) => knownActs.has(act)).sort());
   }
 
@@ -90,7 +104,8 @@ function splitIntoTours(concerts) {
     if (into === from) return;
     for (const date of from) { into.push(date); tourOf.set(date, into); }
   };
-  const gap = (a, b) => Math.abs(new Date(a.concert_date) - new Date(b.concert_date));
+  const playedAt = new Map(concerts.map((c) => [c, new Date(c.concert_date).getTime()]));
+  const gap = (a, b) => Math.abs(playedAt.get(a) - playedAt.get(b));
 
   const rivalTitles = (a, b) => {
     const [titleA, titleB] = [titles.get(a), titles.get(b)];
@@ -106,7 +121,7 @@ function splitIntoTours(concerts) {
     }));
   }
   for (const dates of byPair.values()) {
-    dates.sort((a, b) => new Date(a.concert_date) - new Date(b.concert_date));
+    dates.sort((a, b) => playedAt.get(a) - playedAt.get(b));
     // Each against every later date in reach, not only the next: two headliners
     // sharing their supports have their dates mixed together here.
     dates.forEach((date, i) => {
@@ -120,13 +135,14 @@ function splitIntoTours(concerts) {
   // headlines the tour the next one is measured against.
   const headlined = new Map();
   for (const tour of new Set(tourOf.values())) {
-    const headliner = headlinerOf(tour, titles);
+    const headliner = headlinerOf(tour, titles, actsOn);
     if (!headliner) continue;
     const dates = tour.filter((date) => actsOn.get(date)?.length > 1);
     headlined.set(headliner, [...(headlined.get(headliner) ?? []), ...dates]);
   }
   for (const [concert, acts] of actsOn) {
-    if (acts.length !== 1) continue;
+    // A title that is not that act may be a headliner no lineup lists.
+    if (acts.length !== 1 || (titles.get(concert) ?? acts[0]) !== acts[0]) continue;
     let nearest = null;
     for (const date of headlined.get(acts[0]) ?? []) {
       if (!nearest || gap(concert, date) < gap(concert, nearest)) nearest = date;

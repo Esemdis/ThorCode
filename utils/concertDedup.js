@@ -703,8 +703,10 @@ function sameEvent(a, b) {
   // room. Held to the rules ingest stored them by: one source's two days are
   // two nights, two sources' reports a day apart are one show slipped over
   // midnight.
-  if (!a.festival && !b.festival
-    && (gap > SLIP_DAYS || (gap > 0 && !!a.source && a.source === b.source))) return false;
+  if (!a.festival && !b.festival && gap > 0) {
+    const listed = sourcesOf(a);
+    if (gap > SLIP_DAYS || sourcesOf(b).some((source) => listed.includes(source))) return false;
+  }
   // The place first, being the cheapest to rule out.
   return nearby(a, b)
     && venueSimilarity(a.venue, b.venue) >= VENUE_SIM
@@ -782,7 +784,7 @@ function mergeRows(base, other) {
     // As foldSourceInto has it: every site that listed the show, and sold out
     // if either says so. Not across days: one day of a festival selling out
     // says nothing about the day this row is kept for.
-    ...((winner.sources || loser.sources) && { sources: unionSources(sourcesOf(winner), sourcesOf(loser)) }),
+    sources: unionSources(sourcesOf(winner), sourcesOf(loser)),
     ...(loser.sold_out && dayGap(winner.concert_date, loser.concert_date) === 0 && { sold_out: true, on_sale: false }),
   };
 
@@ -798,22 +800,29 @@ function mergeRows(base, other) {
 /**
  * Folds the stored rows of one response together.
  *
- * Input: concerts already deduplicated by DB id. A row is merged into the first
- * kept row it is one event or one night with, rather than dropped, so a band
- * linked only to the row that loses still appears on the bill. It can be the
- * full bill that shows two kept rows, each linked to one support, to be one
- * night, so every kept row it matches is folded in.
+ * Input: concerts already deduplicated by DB id. A row is merged into the kept
+ * row it is one event or one night with, rather than dropped, so a band linked
+ * only to the row that loses still appears on the bill.
+ *
+ * Each day is settled before any two days are compared. By then a night knows
+ * every source that listed it, so a source that lists the next night too says
+ * that they are two, whatever order the rows came in.
  */
 function deduplicateConcerts(concerts) {
+  return foldDays(foldDays(concerts, 0), WINDOW_DAYS);
+}
+
+/** One pass of deduplicateConcerts, over rows at most `reach` days apart. */
+function foldDays(concerts, reach) {
   const kept = [];
-  // Indexed by day, since nothing merges across more than WINDOW_DAYS of them.
+  // Indexed by day, the nearest looked at first.
   const byDay = new Map();
   const around = (key) => {
     if (key === 'undated') return [];
     const day = Date.parse(key);
-    const out = [];
-    for (let offset = -WINDOW_DAYS; offset <= WINDOW_DAYS; offset++) {
-      out.push(...(byDay.get(dayKey(day + offset * DAY_MS)) ?? []));
+    const out = [...(byDay.get(key) ?? [])];
+    for (let offset = 1; offset <= reach; offset++) {
+      out.push(...(byDay.get(dayKey(day - offset * DAY_MS)) ?? []), ...(byDay.get(dayKey(day + offset * DAY_MS)) ?? []));
     }
     return out;
   };
@@ -824,7 +833,10 @@ function deduplicateConcerts(concerts) {
       && (sameEvent(kept[index], concert) || sameNight(kept[index], concert)));
     if (at !== undefined) {
       kept[at] = mergeRows(kept[at], concert);
-      for (const index of rest) {
+      // It can take the full bill to show that two rows, each linked to one
+      // support, are one night. Only within the day: a row that could be
+      // either of two nights does not make them one.
+      for (const index of reach === 0 ? rest : []) {
         kept[at] = mergeRows(kept[at], kept[index]);
         kept[index] = null;
       }

@@ -320,15 +320,6 @@ router.get(
       // runs is left for next time rather than shown now and again then.
       const { concerts } = await newConcertsSince(bandIds, sinceDate, visitedAt);
 
-      if (!peek) {
-        // Any device hitting this endpoint moves the cursor — forward only, so
-        // a slow read from an old client cannot undo a newer acknowledgement.
-        await prisma.wishlist.updateMany({
-          where: { id: wishlistId, OR: [{ last_active_at: null }, { last_active_at: { lt: visitedAt } }] },
-          data: { last_active_at: visitedAt },
-        });
-      }
-
       // Grouped by the rules recent-concerts uses, so the panel's two lists
       // agree on what a tour is (THO-1359). Uncapped: the badge counts these.
       // `concerts` stays for clients that group it themselves.
@@ -342,6 +333,15 @@ router.get(
         }))),
         { maxGroups: Infinity, maxConcertsPerGroup: Infinity },
       );
+
+      if (!peek) {
+        // Any device hitting this endpoint moves the cursor — forward only, so
+        // a slow read from an old client cannot undo a newer acknowledgement.
+        await prisma.wishlist.updateMany({
+          where: { id: wishlistId, OR: [{ last_active_at: null }, { last_active_at: { lt: visitedAt } }] },
+          data: { last_active_at: visitedAt },
+        });
+      }
 
       res.json({ concerts, groups, as_of: visitedAt.toISOString() });
     } catch (error) {

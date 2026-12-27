@@ -1047,9 +1047,25 @@ describe('deduplicateConcerts and one night linked to different acts (THO-1359)'
   it('folds three rows of one night whatever order they come in', () => {
     const cenobiaOnly = manchester({ id: 3, venue: 'Gorilla', name: 'Cenobia', participating_bands: [{ id: 3, name: 'Cenobia' }] });
     const vanaRow = { ...vanaOnly, name: 'Vana' };
-    const fullBill = { ...theRest, metadata: '["Northlane","Vana","Cenobia"]' };
+    const fullBill = { ...theRest, participating_bands: [{ id: 1, name: 'Northlane' }], metadata: '["Northlane","Vana","Cenobia"]' };
     for (const order of [[vanaRow, cenobiaOnly, fullBill], [fullBill, vanaRow, cenobiaOnly], [vanaRow, fullBill, cenobiaOnly]]) {
-      expect(deduplicateConcerts(order)).toHaveLength(1);
+      const merged = deduplicateConcerts(order);
+      expect(merged).toHaveLength(1);
+      expect(merged[0].participating_bands.map((b) => b.name).sort()).toEqual(['Cenobia', 'Northlane', 'Vana']);
+    }
+  });
+
+  it('keeps both nights of a run that two sources list, in any order', () => {
+    const run = (id, day, source) => ({ ...theRest, id, name: 'Northlane @ O2 Ritz', source, concert_date: `2027-04-${day}T19:00:00Z` });
+    const ordersOf = (rows) => (rows.length < 2 ? [rows]
+      : rows.flatMap((row, i) => ordersOf(rows.filter((_, j) => j !== i)).map((rest) => [row, ...rest])));
+    const both = [run(1, 22, 'bandsintown'), run(2, 23, 'bandsintown'), run(3, 22, 'songkick'), run(4, 23, 'songkick')];
+
+    for (const rows of [both, both.slice(0, 3)]) {
+      for (const order of ordersOf(rows)) {
+        const days = deduplicateConcerts(order).map((c) => c.concert_date.slice(8, 10)).sort();
+        expect(days).toEqual(['22', '23']);
+      }
     }
   });
 });

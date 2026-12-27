@@ -361,4 +361,62 @@ describe('groupConcertsByBand and one tour whose dates list different bills (THO
 
     expect(groups.map((g) => g.bands.map((b) => b.name))).toEqual([['Northlane', 'Vana'], ['Cenobia']]);
   });
+
+  it('keeps dates titled after a headliner no lineup lists out of the tour', () => {
+    for (const name of ['Architects', 'Architects @ Koko', 'Slam Dunk Festival']) {
+      const groups = groupConcertsByBand([
+        night(1, '2027-04-21', [northlane, vana, cenobia]),
+        night(2, '2027-04-22', [northlane, vana]),
+        night(3, '2027-05-05', [northlane], { name }),
+        night(4, '2027-05-06', [vana, cenobia], { name }),
+      ]);
+
+      expect(groups.map((g) => g.concerts.map((c) => c.id)).sort()).toEqual([[1, 2], [3], [4]]);
+    }
+  });
+
+  it('reads the band out of a tour title, and a band with " at " in its name', () => {
+    const panic = band(9, 'Panic! At The Disco');
+    const count = (rows) => groupConcertsByBand(rows).map((g) => g.count);
+
+    expect(count([
+      night(1, '2027-04-21', [northlane], { name: 'Northlane - Mirror Tour Glasgow' }),
+      night(2, '2027-04-22', [northlane, vana], { name: 'Northlane - Mirror Tour Leeds' }),
+      night(3, '2027-04-23', [northlane, vana, cenobia], { name: 'Northlane - Mirror Tour London' }),
+    ])).toEqual([3]);
+    expect(count([
+      night(1, '2027-04-21', [panic, vana], { name: panic.name }),
+      night(2, '2027-04-22', [vana], { name: panic.name }),
+    ])).toEqual([2]);
+  });
+
+  it("leaves a headliner's lone date months later out of the tour", () => {
+    const groups = groupConcertsByBand([
+      night(1, '2027-04-21', [northlane, vana]),
+      night(2, '2027-04-22', [northlane, vana, cenobia]),
+      night(3, '2027-10-21', [northlane]),
+    ]);
+
+    expect(groups.map((g) => g.count).sort()).toEqual([1, 2]);
+  });
+
+  it('joins a date titled after a support when the headliner is on either bill', () => {
+    const titled = (id, date, bands, name) => night(id, date, bands, { name });
+    // Vana is on the tour's bill, though Northlane is not on this one.
+    expect(groupConcertsByBand([
+      titled(1, '2027-04-21', [northlane, vana, cenobia], 'Northlane'),
+      titled(2, '2027-04-22', [vana, cenobia], 'Vana'),
+    ])).toHaveLength(1);
+    expect(groupConcertsByBand([
+      titled(1, '2027-04-21', [vana, cenobia], 'Vana'),
+      titled(2, '2027-04-22', [northlane, vana, cenobia], 'Northlane'),
+    ])).toHaveLength(1);
+  });
+
+  it('does not count a title no bill lists as a shared act', () => {
+    expect(groupConcertsByBand([
+      night(1, '2027-04-21', [vana], { name: 'Club Night' }),
+      night(2, '2027-04-22', [vana, cenobia], { name: 'Club Night' }),
+    ])).toHaveLength(2);
+  });
 });

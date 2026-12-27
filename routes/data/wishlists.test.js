@@ -2640,7 +2640,9 @@ describe('the Updates panel and one tour listed with different bills (THO-1359)'
     expect(res.body.concerts).toHaveLength(3);
     expect(res.body.groups).toHaveLength(1);
     expect(res.body.groups[0]).toMatchObject({ count: 2 });
-    expect(res.body.groups[0].bands).toContainEqual({ id: 3, name: 'Cenobia', tier: 'LOVE' });
+    expect([...res.body.groups[0].bands].sort((a, b) => a.id - b.id)).toEqual([
+      { id: 1, name: 'Northlane', tier: 'LIKE' }, { id: 2, name: 'Vana', tier: 'LIKE' }, { id: 3, name: 'Cenobia', tier: 'LOVE' },
+    ]);
     const { select } = prisma.concertBandReference.findMany.mock.calls[0][0].include.concert_rel;
     expect(select.sources).toBe(true);
   });
