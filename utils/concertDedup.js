@@ -205,7 +205,7 @@ function wordsOf(value) {
 }
 
 // The festival word a name ends in, or the ground one is held on.
-const FESTIVAL_END = /^(?:festival|meeting|openair|festival(?:plads|platz|park|gelande|terrein|omrade))$/;
+const FESTIVAL_END = /^(?:meeting|openair|.*festival(?:en|et)?|festival(?:plads|platz|park|gelande|terrein|omrade))$/;
 
 /**
  * Whether a name is a festival's. Its festival word comes last, but for a year
@@ -213,7 +213,9 @@ const FESTIVAL_END = /^(?:festival|meeting|openair|festival(?:plads|platz|park|g
  * room's more follows: "Festival Hall", "Open Air Theatre", "The Meeting House".
  *
  * A name that is neither for certain is not one. That can store a festival once
- * a day, which shows; the other mistake loses a concert, which does not.
+ * a day, which shows; the other mistake loses a concert, which does not. A room
+ * named like a festival ("Stadtpark Open Air", "Ravinia Festival") cannot be
+ * told from one here, and can still lose a show.
  */
 function saysFestival(name, city) {
   const words = wordsOf((name || '').split(',')[0]);

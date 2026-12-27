@@ -1290,8 +1290,8 @@ describe('checkDuplicateConcert and one night linked to different acts (THO-1361
 
   // Two listings titled "Band @ Room", or whatever they are given, in Manchester.
   const pairTho1361 = (first, second) => {
-    const show = ({ band, title, venue = 'Fållan', day = 22, source = 'bandsintown', lineup = [band], festival = false }) => ({
-      name: title, venue, city: 'Manchester', latitude: '53.474', longitude: '-2.241', festival, source,
+    const show = ({ band, title, venue = 'Fållan', city = 'Manchester', day = 22, source = 'bandsintown', lineup = [band], festival = false }) => ({
+      name: title, venue, city, latitude: '53.474', longitude: '-2.241', festival, source,
       concert_date: `2027-04-${day}T19:00:00Z`, metadata: JSON.stringify(lineup),
     });
     const ids = { Northlane: 1, Vana: 2, Opeth: 9 };
@@ -1308,7 +1308,7 @@ describe('checkDuplicateConcert and one night linked to different acts (THO-1361
       ['O2 Ritz', 'O2 Ritz Manchester'], ['O2 Ritz Manchester', 'O2 Ritz'], ['Debaser', 'Debaser Strand'],
       ['Fallan', 'Fållan Stora Scenen'], ['Festsaal', 'Festsaal Kreuzberg'],
       ['Festival Hall', 'Festival Hall'], ['Royal Festival Hall', 'Royal Festival Hall London'], ['Meeting Point', 'Meeting Point'],
-      ['Festivalhalle Durlach', 'Festivalhalle Durlach'], ['The Meeting House', 'The Meeting House'], ['Open Stage', 'Open Stage'], ['Studio On Air', 'Studio On Air'],
+      ['Festivalhalle Durlach', 'Festivalhalle Durlach'], ['The Meeting House', 'The Meeting House'], ['Open Stage', 'Open Stage'], ['Studio On Air', 'Studio On Air'], ['Festival Dome', 'Festival Dome'],
       ['Open Air Theatre', 'Open Air Theatre'], ['Festival Concert Hall', 'Festival Concert Hall'], ['Festival Pier', 'Festival Pier'],
       ['Festival Arts Centre', 'Festival Arts Centre'], ['Palais des Festivals', 'Palais des Festivals'], ['Arena Festivalna', 'Arena Festivalna'],
       ['Дом', 'Дом культуры'], ['O2 Ritz\n', 'O2 Ritz'],
@@ -1351,16 +1351,32 @@ describe('checkDuplicateConcert and one night linked to different acts (THO-1361
     }
   });
 
+  it('knows a festival by its name before the town, and by a longer word', async () => {
+    for (const [event, venue, city] of [
+      ['Open Air St. Gallen', 'Open Air St. Gallen', 'St. Gallen'], ['Sweden Rock Festival Norje', 'Sweden Rock', 'Norje'],
+      ['Malmöfestivalen', 'Malmöfestivalen', 'Malmö'], ['Stockholm Jazzfestival', 'Stockholm Jazzfestival', 'Stockholm'],
+      ['Gurtenfestival', 'Gurtenfestival', 'Bern'], ['Piknikfestivalet', 'Piknikfestivalet', 'Oslo'],
+    ]) {
+      expect(await pairTho1361(
+        northlaneAt({ title: `Northlane @ ${event}`, venue, city }), opethAt({ title: `Opeth @ ${event}`, venue, city, day: 23 }),
+      ), event).toBe(true);
+    }
+  });
+
   it('flags the days of a festival whose venue says it is one, as before', async () => {
-    const day = (id, band, date) => ({
-      ...storedVana({ id, name: `${band} @ Wacken`, venue: 'Wacken Open Air', concert_date: new Date(date) }),
-      bands: [{ band: id, band_rel: { name: band } }],
-    });
-    const concert = { ...day(undefined, 'Opeth', '2027-04-23T19:00:00Z'), concert_date: '2027-04-23T19:00:00Z' };
-    await checkDuplicateConcert({
-      concert, bandIds: [9], bandNames: ['Opeth'], tx: txTho1361([day(1, 'Northlane', '2027-04-22T19:00:00Z')]),
-    });
-    expect(concert.festival).toBe(true);
+    for (const [event, venue, city] of [
+      ['Wacken', 'Wacken Open Air', 'Wacken'], ['Graspop', 'Graspop Metal Meeting Dessel', 'Dessel'],
+    ]) {
+      const day = (id, band, date) => ({
+        ...storedVana({ id, name: `${band} @ ${event}`, venue, city, concert_date: new Date(date) }),
+        bands: [{ band: id, band_rel: { name: band } }],
+      });
+      const concert = { ...day(undefined, 'Opeth', '2027-04-23T19:00:00Z'), concert_date: '2027-04-23T19:00:00Z' };
+      await checkDuplicateConcert({
+        concert, bandIds: [9], bandNames: ['Opeth'], tx: txTho1361([day(1, 'Northlane', '2027-04-22T19:00:00Z')]),
+      });
+      expect(concert.festival, event).toBe(true);
+    }
   });
 
   it('knows a long or misspelled room, on either kind of title', async () => {
