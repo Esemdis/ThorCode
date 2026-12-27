@@ -249,6 +249,7 @@ async function newConcertsSince(bandIds, since, until) {
           // at COS Torwar showed only Badflower, the one band linked to it.
           metadata: true,
           source: true,
+          sources: true,
           city: true,
           country: true,
           venue: true,
@@ -287,6 +288,34 @@ async function newConcertsSince(bandIds, since, until) {
   return { concerts };
 }
 
+/**
+ * The upcoming shows already there at `since`. A sync brings a tour a few dates
+ * at a time, and the date that links its whole bill is often an older one.
+ *
+ * @param {Map<number, string>} tiers - the wishlist's band ids and their tiers
+ * @param {Date} since
+ * @param {number[]} [except] - ids of shows the caller has already read
+ */
+async function upcomingBefore(tiers, since, except = []) {
+  const bandIds = [...tiers.keys()];
+  const rows = await prisma.concert.findMany({
+    where: {
+      created_at: { lte: since },
+      id: { notIn: except },
+      concert_date: { gte: startOfTodayUtc() },
+      bands: { some: { band: { in: bandIds } } },
+    },
+    // Only what groupConcertsByBand tells a tour by: these are never sent.
+    select: {
+      id: true, name: true, metadata: true, festival: true, concert_date: true,
+      bands: { where: { band: { in: bandIds } }, select: { band_rel: { select: { id: true, name: true } } } },
+    },
+  });
+  return rows.map(({ bands, ...c }) => ({
+    ...c, participating_bands: bands.map((b) => ({ ...b.band_rel, tier: tiers.get(b.band_rel.id) })),
+  }));
+}
+
 // GET /wishlists/:id/new — concerts added since the user's last visit (cross-device)
 //
 // `?peek=1` reads without moving the cursor (THO-802). Moving it on every read
@@ -319,6 +348,20 @@ router.get(
       // runs is left for next time rather than shown now and again then.
       const { concerts } = await newConcertsSince(bandIds, sinceDate, visitedAt);
 
+      // Grouped by the rules recent-concerts uses, so the panel's two lists
+      // agree on what a tour is (THO-1359). Uncapped: the badge counts these.
+      // `concerts` stays for clients that group it themselves.
+      const tiers = new Map(wishlist.bands.map((b) => [b.band_id, b.tier]));
+      const groups = groupConcertsByBand(
+        deduplicateConcerts(concerts.map(({ bands: _bands, ...c }) => ({
+          ...c,
+          participating_bands: c.participating_bands
+            .filter((b) => tiers.has(b.id))
+            .map((b) => ({ id: b.id, name: b.name, tier: tiers.get(b.id) })),
+        }))),
+        { maxGroups: Infinity, alongside: concerts.length > 0 ? await upcomingBefore(tiers, sinceDate) : [] },
+      );
+
       if (!peek) {
         // Any device hitting this endpoint moves the cursor — forward only, so
         // a slow read from an old client cannot undo a newer acknowledgement.
@@ -328,7 +371,7 @@ router.get(
         });
       }
 
-      res.json({ concerts, as_of: visitedAt.toISOString() });
+      res.json({ concerts, groups, as_of: visitedAt.toISOString() });
     } catch (error) {
       console.error("Error fetching new concerts:", error);
       return res.status(500).json({ error: "Internal server error" });
@@ -398,6 +441,9 @@ router.post(
   }
 );
 
+// How many of the newest shows the Updates feed is made from.
+const RECENT_WINDOW = 300;
+
 // GET /wishlists/:id/recent-concerts — newest future concerts for this wishlist, grouped by band.
 // Fetches far more rows than it returns: a single band announcing a long tour used to
 // occupy every row of a flat top-30, so the window has to be wide enough that other
@@ -422,7 +468,7 @@ router.get(
           bands: { some: { band: { in: bandIds } } },
         },
         orderBy: { created_at: "desc" },
-        take: 300,
+        take: RECENT_WINDOW,
         select: {
           id: true,
           name: true,
@@ -463,7 +509,14 @@ router.get(
         })),
       }));
 
-      res.json({ groups: groupConcertsByBand(result) });
+      // A full window may have cut off the date that links a tour's whole bill.
+      const older = concerts.length < RECENT_WINDOW ? [] : await upcomingBefore(
+        wishlistBandMap, concerts.at(-1).created_at, concerts.map((c) => c.id),
+      );
+
+      // Folded first, as the map's read is: one night stored as two rows was
+      // two shows here (THO-1359).
+      res.json({ groups: groupConcertsByBand(deduplicateConcerts(result), { alongside: older }) });
     } catch (error) {
       console.error("Error fetching recent concerts:", error);
       return res.status(500).json({ error: "Internal server error" });
@@ -573,6 +626,9 @@ router.get(
                   sold_out: true,
                   festival: true,
                   source: true,
+                  // Every site that listed it: one that lists two nights of a
+                  // run keeps them from being folded into one (THO-1359).
+                  sources: true,
                   url: true,
                   weather: true,
                   reachable: true,
@@ -641,6 +697,7 @@ router.get(
               sold_out: concert.sold_out,
               festival: concert.festival,
               source: concert.source,
+              sources: concert.sources,
               url: concert.url,
               weather: concert.weather,
               reachable: concert.reachable ?? null,
