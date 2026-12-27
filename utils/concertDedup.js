@@ -198,6 +198,30 @@ function bestEventName(current, incoming) {
 
 // ─── What a row is an event of ───────────────────────────────────────────────
 
+/** The words of a name, accents and case off, letters and digits of any script. */
+function wordsOf(value) {
+  return (value || '').normalize('NFD').replace(/\p{M}/gu, '').toLowerCase()
+    .split(/[^\p{L}\p{N}]+/u).filter(Boolean);
+}
+
+/**
+ * Whether a label is the row's own room, or its city, rather than an event. The
+ * two are often written differently: "O2 Ritz" is at "O2 Ritz Manchester", and
+ * "O2 Ritz Manchester" at "O2 Ritz".
+ */
+function namesRoomOf(label, row) {
+  if (row.venue && venueSimilarity(label, row.venue) >= VENUE_SIM) return true;
+  const known = new Set([...wordsOf(row.venue), ...wordsOf(row.city)]);
+  const words = wordsOf(label);
+  return words.length > 0 && words.every((word) => known.has(word));
+}
+
+/** Whether a title is "Band @ Room" or "Band at Room". */
+function titledForRoom(row) {
+  const [, label] = /^.*? @ (.+)$/i.exec(row.name || '') ?? /^.*? at (.+)$/i.exec(row.name || '') ?? [];
+  return Boolean(label) && namesRoomOf(label, row);
+}
+
 /**
  * The event a row is listed under, or null when it names none.
  *
@@ -213,7 +237,7 @@ function eventLabel(row, bandNames = []) {
   if (!row.name || / at /i.test(row.name)) return null;
   const label = row.name.replace(/^[^@]+@\s*/i, '').trim();
   if (!label) return null;
-  if (row.venue && venueSimilarity(label, row.venue) >= VENUE_SIM) return null;
+  if (namesRoomOf(label, row)) return null;
   const canonical = canonicalBandName(label);
   if (canonical && bandNames.some((name) => canonicalBandName(name) === canonical)) return null;
   return label;
@@ -453,15 +477,18 @@ function findStoredMatch(concert, bandIds, candidates, bandNames, upgraded = new
   // lineup holds promoters too, and only whole, since "Northlane: A Tribute"
   // opens with Northlane. A festival's bill says too little: two of them on one
   // weekend share acts as a matter of course.
-  const canonicalNames = (names) => names.map(canonicalBandName).filter(Boolean);
-  const incomingBands = canonicalNames(bandNames);
   const incomingTitle = wholeTitle(concert.name);
   const incomingLineup = billedActs({ metadata: concert.metadata });
+  // Whether any of the names is on the lineup, or is the title: as it is known
+  // or as it is written, for a band called "Polaris (AUS)".
+  const anyOn = (names, lineup, title) => names.some((name) => {
+    const act = canonicalBandName(name);
+    return act !== '' && (lineup.has(act) || title === act || title === wholeTitle(name));
+  });
   const namesTheSameAct = (row) => {
     if (concert.festival || isFestival(row)) return false;
-    const storedTitle = wholeTitle(row.name);
-    return canonicalNames(storedBandNames(row)).some((name) => name === incomingTitle || incomingLineup.has(name))
-      || incomingBands.some((name) => name === storedTitle || billedActs(row).has(name));
+    return anyOn(storedBandNames(row), incomingLineup, incomingTitle)
+      || anyOn(bandNames, billedActs(row), wholeTitle(row.name));
   };
 
   const rules = [
@@ -474,15 +501,13 @@ function findStoredMatch(concert, bandIds, candidates, bandNames, upgraded = new
       const raw = stringSimilarity(concert.name, row.name);
       // "Northlane @ Fållan" and "Opeth @ Fållan" name a room and no event.
       // Read as one, the second band's show was dropped into the first's, up to
-      // a week away. A flagged festival can be named for its grounds.
-      const namesAnEvent = concert.festival || isFestival(row)
-        || (eventLabel(concert, bandNames) && eventLabel(row, storedBandNames(row)));
-      // The room's name can be long enough for two such titles to read alike
-      // whole. On another day they are only one show if somebody is on both.
-      if (!namesAnEvent && gap(row) > 0 && isFallbackName(concert.name) && isFallbackName(row.name)
-        && !sharesABand(row) && !namesTheSameAct(row)) return false;
+      // a week away. On another day they are one show only when two sources date
+      // it a day apart and somebody is on both.
+      const slipped = gap(row) <= SLIP_DAYS && !separateNight(row) && (sharesABand(row) || namesTheSameAct(row));
+      if (gap(row) > 0 && !slipped && !concert.festival && !isFestival(row)
+        && titledForRoom(concert) && titledForRoom(row)) return false;
       const normalized = normalizeEventName(concert.name);
-      const norm = namesAnEvent && normalized.length >= MIN_EVENT_NAME
+      const norm = normalized.length >= MIN_EVENT_NAME
         ? stringSimilarity(normalized, normalizeEventName(row.name))
         : 0;
       if (Math.max(raw, norm) < NAME_SIM) return false;

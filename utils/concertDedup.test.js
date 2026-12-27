@@ -1288,6 +1288,94 @@ describe('checkDuplicateConcert and one night linked to different acts (THO-1361
     })).isDuplicate).toBe(true);
   });
 
+  // Two listings titled "Band @ Room", or whatever they are given, in Manchester.
+  const pairTho1361 = (first, second) => {
+    const show = ({ band, title, venue = 'Fållan', day = 22, source = 'bandsintown', lineup = [band], festival = false }) => ({
+      name: title, venue, city: 'Manchester', latitude: '53.474', longitude: '-2.241', festival, source,
+      concert_date: `2027-04-${day}T19:00:00Z`, metadata: JSON.stringify(lineup),
+    });
+    const ids = { Northlane: 1, Vana: 2, Opeth: 9 };
+    const stored = { ...show(first), id: 1, bands: [{ band: ids[first.band], band_rel: { name: first.band } }] };
+    return checkDuplicateConcert({
+      concert: show(second), bandIds: [ids[second.band]], bandNames: [second.band], tx: txTho1361([stored]),
+    }).then((r) => r.isDuplicate);
+  };
+  const northlaneAt = (over) => ({ band: 'Northlane', title: 'Northlane @ Fållan', ...over });
+  const opethAt = (over) => ({ band: 'Opeth', title: 'Opeth @ Fållan', ...over });
+
+  it('knows the room when the title and the venue write it differently', async () => {
+    for (const [room, venue] of [
+      ['O2 Ritz', 'O2 Ritz Manchester'], ['O2 Ritz Manchester', 'O2 Ritz'], ['Debaser', 'Debaser Strand'],
+      ['Manchester', 'O2 Ritz'], ['Дом', 'Дом культуры'],
+    ]) {
+      for (const at of ['@', 'at']) {
+        expect(await pairTho1361(
+          northlaneAt({ title: `Northlane ${at} ${room}`, venue }),
+          opethAt({ title: `Opeth ${at} ${room}`, venue, day: 26 }),
+        )).toBe(false);
+      }
+    }
+  });
+
+  it('merges two sources a day apart when an act is on both, however few are linked', async () => {
+    const lineup = ['Opeth', 'Northlane'];
+    expect(await pairTho1361(northlaneAt(), opethAt({ day: 23, source: 'songkick', lineup }))).toBe(true);
+    expect(await pairTho1361(northlaneAt(), northlaneAt({ title: 'Northlane @ Fallan', venue: 'Fallan', day: 23, source: 'songkick' }))).toBe(true);
+    // One source's two days, or two days between them, are two shows.
+    expect(await pairTho1361(northlaneAt(), opethAt({ day: 23, lineup }))).toBe(false);
+    expect(await pairTho1361(northlaneAt(), opethAt({ day: 24, source: 'songkick', lineup }))).toBe(false);
+  });
+
+  it('knows a long or misspelled room, on either kind of title', async () => {
+    const studion = 'Kulturhuset Stadsteatern Studion';
+    const nextDay = { venue: studion, day: 23, source: 'songkick' };
+    expect(await pairTho1361(
+      northlaneAt({ band: 'Vana', title: `Vana at ${studion}`, venue: studion }), opethAt({ title: `Opeth at ${studion}`, ...nextDay }),
+    )).toBe(false);
+    expect(await pairTho1361(
+      northlaneAt({ title: 'Northlane @ Slaktkyrkan', venue: 'Slaktkykran' }), opethAt({ title: 'Opeth @ Slaktkyrkan', venue: 'Slaktkykran', day: 26 }),
+    )).toBe(false);
+  });
+
+  it('merges on a title that is a band known by a name with brackets', async () => {
+    for (const name of ['Polaris (AUS)', 'Polaris']) {
+      const { isDuplicate } = await checkDuplicateConcert({
+        concert: incomingNorthlane({ metadata: null, name: 'Album Launch' }), bandIds: [7], bandNames: ['Polaris (AUS)'],
+        tx: txTho1361([storedVana({ name, metadata: null })]),
+      });
+      expect(isDuplicate).toBe(true);
+    }
+  });
+
+  it("keeps two bands apart in rooms whose names are nearly the same", async () => {
+    expect(await pairTho1361(
+      northlaneAt({ title: 'Northlane', venue: 'O2 Academy 1' }), opethAt({ title: 'Opeth', venue: 'O2 Academy 2' }),
+    )).toBe(false);
+  });
+
+  it("takes an unflagged page into the festival that is already stored", async () => {
+    for (const day of [23, 25]) {
+      expect(await pairTho1361(
+        northlaneAt({ title: 'Northlane @ Graspop', venue: 'Graspop', festival: true }),
+        opethAt({ title: 'Opeth @ Graspop', venue: 'Graspop', day }),
+      )).toBe(true);
+    }
+  });
+
+  it("still joins a festival's pages that nothing has flagged", async () => {
+    const leeds = (band, over) => ({ band, title: `${band} @ Live at Leeds`, ...over });
+    expect(await pairTho1361(leeds('Northlane', { venue: 'Stylus' }), leeds('Opeth', { venue: 'Key Club' }))).toBe(true);
+    expect(await pairTho1361(leeds('Northlane', { venue: 'Stylus' }), leeds('Opeth', { venue: 'Key Club', day: 23 }))).toBe(true);
+    const fest = (band, over) => ({ band, title: `${band} @ Resurrection Fest`, ...over });
+    expect(await pairTho1361(fest('Northlane', { venue: 'Resurrection Fest' }), fest('Opeth', { venue: 'Main Stage' }))).toBe(true);
+    // Titled for the venue on one page only, on two days, whichever is first.
+    const grounds = { venue: 'Resurrection Fest' };
+    expect(await pairTho1361(fest('Northlane', grounds), fest('Opeth', { venue: 'Main Stage', day: 23 }))).toBe(true);
+    expect(await pairTho1361(fest('Northlane', { venue: 'Main Stage' }), fest('Opeth', { ...grounds, day: 23 }))).toBe(true);
+    // One room on one day, spelled two ways.
+    expect(await pairTho1361(northlaneAt(), opethAt({ title: 'Opeth @ Fallan', venue: 'Fallan' }))).toBe(true);
+  });
+
   it("merges two sources' dates a day apart when one names an act of the other's three", async () => {
     const threeActs = storedVana({
       name: 'Northlane @ The Fonda Theatre', venue: 'The Fonda Theatre',
