@@ -2688,6 +2688,9 @@ describe('the Updates panel and one tour listed with different bills (THO-1359)'
     const { where } = prisma.concert.findMany.mock.calls[0][0];
     expect(where.created_at).toEqual({ lte: lastVisit });
     expect(where.bands).toEqual({ some: { band: { in: [1, 2, 3] } } });
+    // What a tour is told by; a mock hands it back whether it is asked for or not.
+    expect(prisma.concert.findMany.mock.calls[0][0].select)
+      .toMatchObject({ id: true, name: true, metadata: true, festival: true, concert_date: true });
     // Neither the bands' whole history nor acts the user does not follow.
     expect(where.concert_date.gte.toISOString()).toBe(`${new Date().toISOString().slice(0, 10)}T00:00:00.000Z`);
     expect(prisma.concert.findMany.mock.calls[0][0].select.bands.where).toEqual({ band: { in: [1, 2, 3] } });

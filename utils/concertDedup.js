@@ -46,6 +46,10 @@ const MIN_EVENT_NAME = 6;
 // it is a festival rather than a support act.
 const CLUSTER_BANDS = 5;
 
+// Where the band ends in a title that says more: "Band - Tour", "Band: Tour",
+// "Band @ Venue", "Band at Venue".
+const TITLE_BREAK = /:\s|\s(?:@|at|[-–—|])\s/i;
+
 // Three or more acts on one row is a bill, not a tour date.
 const MULTI_BAND = 3;
 
@@ -736,8 +740,12 @@ function sameNight(a, b) {
   if ((b.participating_bands ?? []).some((band) => ids.has(band.id))) return true;
   const namesOneOn = (row, other) => {
     const bill = billedActs(other);
-    return [row.name, ...(row.participating_bands ?? []).map((band) => band.name)]
-      .some((name) => bill.has(canonicalBandName(name)));
+    const names = [row.name, ...(row.participating_bands ?? []).map((band) => band.name)];
+    if (names.some((name) => bill.has(canonicalBandName(name)))) return true;
+    // "Northlane - Mirror Tour", "Northlane @ Academy 2". A linked band only: a
+    // promoter opens titles the same way.
+    const opening = canonicalBandName(row.name?.split(TITLE_BREAK)[0]);
+    return opening !== '' && (other.participating_bands ?? []).some((band) => canonicalBandName(band.name) === opening);
   };
   return namesOneOn(a, b) || namesOneOn(b, a);
 }
@@ -755,6 +763,11 @@ function billedActs(row) {
     billsRead.set(row, bill);
   }
   return bill;
+}
+
+/** Whether a row can be placed on a map. Coordinates are stored as strings. */
+function hasPosition(row) {
+  return [row.latitude, row.longitude].map(parseFloat).every(Number.isFinite);
 }
 
 /**
@@ -787,6 +800,15 @@ function mergeRows(base, other) {
     sources: unionSources(sourcesOf(winner), sourcesOf(loser)),
     ...(loser.sold_out && dayGap(winner.concert_date, loser.concert_date) === 0 && { sold_out: true, on_sale: false }),
   };
+
+  // What only the other row knew. Without a position the show has no pin on the
+  // map, and the two halves of one come from the same row.
+  if (!hasPosition(winner) && hasPosition(loser)) {
+    merged.latitude = loser.latitude;
+    merged.longitude = loser.longitude;
+  }
+  if (!winner.url && loser.url) merged.url = loser.url;
+  if (!winner.venue && loser.venue) merged.venue = loser.venue;
 
   // A published time beats no time, and brings its source with it for the same
   // reason the insert-time merge does — see adoptedTime.

@@ -1093,4 +1093,44 @@ describe('deduplicateConcerts and one night linked to different acts (THO-1359)'
     expect(others).toEqual([]);
     expect(merged.participating_bands.map((b) => b.name)).toEqual(['Vana', 'Cenobia']);
   });
+
+  it('keeps the position, link and venue only one of the rows has, whichever comes first', () => {
+    const unplaced = { ...vanaOnly, latitude: null, longitude: null, url: null, venue: '' };
+    const placed = { ...theRest, url: 'https://tickets.example/2' };
+    for (const order of [[unplaced, placed], [placed, unplaced]]) {
+      const merged = deduplicateConcerts(order);
+      expect(merged).toHaveLength(1);
+      expect(merged[0]).toMatchObject({
+        latitude: '53.474', longitude: '-2.241', url: 'https://tickets.example/2', venue: 'O2 Ritz',
+      });
+    }
+  });
+
+  it('never makes a position out of two rows', () => {
+    const [merged] = deduplicateConcerts([{ ...vanaOnly, latitude: '53.4', longitude: null }, theRest]);
+    expect([merged.latitude, merged.longitude]).toEqual(['53.474', '-2.241']);
+  });
+
+  it('reads the band a longer title opens with', () => {
+    const titles = ['Northlane - Mirror Tour', 'Northlane: EU/UK 2027', 'Northlane @ Academy 2', 'Northlane at Academy 2'];
+    for (const name of titles) {
+      expect(deduplicateConcerts([{ ...vanaOnly, name }, theRest])).toHaveLength(1);
+      expect(deduplicateConcerts([{ ...theRest, name }, { ...vanaOnly, name }])).toHaveLength(1);
+    }
+  });
+
+  it('does not take a title that only starts with the same word, or with a promoter, for the band', () => {
+    expect(deduplicateConcerts([{ ...vanaOnly, name: 'Northlane Tribute Night' }, theRest])).toHaveLength(2);
+    expect(deduplicateConcerts([
+      { ...vanaOnly, name: 'Live Nation: Vana' }, { ...theRest, metadata: '["Northlane","Live Nation"]' },
+    ])).toHaveLength(2);
+  });
+
+  it('goes on past the rows it has already folded', () => {
+    const opeth = manchester({ id: 9, name: 'Opeth', venue: 'Apollo', participating_bands: [{ id: 9, name: 'Opeth' }] });
+    const fullBill = { ...theRest, participating_bands: [{ id: 1, name: 'Northlane' }], metadata: '["Vana","Cenobia"]' };
+    const cenobiaOnly = manchester({ id: 3, venue: 'Gorilla', name: 'Cenobia', participating_bands: [{ id: 3, name: 'Cenobia' }] });
+
+    expect(deduplicateConcerts([{ ...vanaOnly, name: 'Vana' }, cenobiaOnly, fullBill, opeth])).toHaveLength(2);
+  });
 });
