@@ -102,18 +102,26 @@ describe('unwritableCaches', () => {
     expect(await unwritableCaches()).toEqual([]);
   });
 
-  it('names a cache folder it may not write to', async () => {
-    const dir = path.join(tmp, 'cache', 'public');
+  // One case per folder, so leaving one out of the check fails here.
+  it.each([
+    ['thumbs', 'new photo thumbnails'],
+    ['display', 'photos not opened before'],
+    ['clips', 'new shared moments'],
+    ['public', 'share links and album downloads not opened before'],
+  ])('names cache/%s and only what that folder breaks', async (name, breaks) => {
+    const dir = path.join(tmp, 'cache', name);
     await fs.mkdir(dir, { recursive: true });
     denyWritesTo(dir);
-    expect(await unwritableCaches()).toEqual([{ dir, reason: 'EACCES' }]);
+    expect(await unwritableCaches()).toEqual([{ dir, reason: 'EACCES', breaks: [breaks] }]);
   });
 
-  it('names the locked parent once when the caches under it do not exist yet', async () => {
+  it('names the locked parent once, with everything it breaks, when the caches do not exist yet', async () => {
     const dir = path.join(tmp, 'cache');
     await fs.mkdir(dir);
     denyWritesTo(dir);
-    expect(await unwritableCaches()).toEqual([{ dir, reason: 'EACCES' }]);
+    const blocked = await unwritableCaches();
+    expect(blocked).toEqual([{ dir, reason: 'EACCES', breaks: expect.any(Array) }]);
+    expect(blocked[0].breaks).toHaveLength(4);
   });
 });
 
@@ -122,9 +130,12 @@ describe('cacheWarning', () => {
     expect(cacheWarning([])).toBeNull();
   });
 
-  it('names the folder and what breaks', () => {
-    const said = cacheWarning([{ dir: '/media/cache/public', reason: 'EACCES' }]);
-    expect(said).toContain('/media/cache/public (EACCES)');
-    expect(said).toMatch(/share links/);
+  it('puts each folder beside what it breaks', () => {
+    const said = cacheWarning([
+      { dir: '/media/cache/thumbs', reason: 'EACCES', breaks: ['new photo thumbnails'] },
+      { dir: '/media/cache/public', reason: 'EROFS', breaks: ['share links'] },
+    ]);
+    expect(said).toContain('/media/cache/thumbs (EACCES; breaks new photo thumbnails)');
+    expect(said).toContain('/media/cache/public (EROFS; breaks share links)');
   });
 });

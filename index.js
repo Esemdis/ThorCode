@@ -61,8 +61,8 @@ const server = app.listen(port, async () => {
   const archive = await archiveStatus();
   const warning = archiveWarning(archive);
   if (warning) console.warn(warning);
-  // Only once the archive is there: with no share mounted, the line above is
-  // the whole story.
+  // Only once the archive can be read: until then the line above is the thing
+  // to fix, and an unmounted share has no cache folders to ask about.
   const cacheProblem = archive.readable ? cacheWarning(await unwritableCaches()) : null;
   if (cacheProblem) console.warn(cacheProblem);
 });

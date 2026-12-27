@@ -232,9 +232,10 @@ chown -R 99:100 /mnt/user/concert-media <doppler-host-dir>
 Run the check again after the first deploy of the non-root image: until then the
 old container keeps creating files as root.
 
-A cache folder still owned by root shows up as public share links answering 500
-while photographs still load. The API logs `[media] cannot write to …` at startup
-when it finds one.
+A cache folder still owned by root answers 500 for whatever has to be written
+there first, while everything already cached goes on loading. The API logs
+`[media] cannot write to …` at startup, with each folder it cannot write to and
+what that breaks.
 
 The rendition container writes into the same folders, so give it `--user 99:100`
 too. Otherwise it may be unable to write renditions into existing show folders,
@@ -641,6 +642,7 @@ first time, and after any change to the share or the proxy.
 | Every upload fails, videos especially | `client_max_body_size` on the proxy |
 | App will not start | `MEDIA_ROOT` unset at boot — `mediaRoot()` throws rather than guessing |
 | App starts, lists load, but **every** photo and video is blank | Check `archive` in `GET /data/concerts/health` first — it says whether the share is readable and how many owner folders are in it. `MEDIA_ROOT` unset or wrong gives 500s (`mediaRoot()` throws on *use*, not at boot, so listings keep working); a share that **dropped** leaves an empty directory and gives 404s instead. The startup log warns about both. |
+| Share links, or photos and moments not opened before, answer 500 while older ones load | A folder under `cache/` the container cannot write to. The startup log names it as `[media] cannot write to …`; fix the owner as in "The Unraid container template" |
 | Tiles 404 while the share is mounted and populated | The row and the file disagree. Both configs share one Postgres with different `MEDIA_ROOT`s, so a file uploaded under one is a permanently broken tile under the other — check the row's `rel_path` against each archive before reaching for the rebuild |
 | Every image 404s or 401s | `MEDIA_URL_SECRET` differs from the one that signed the URLs. The route logs `[media] refused <id>: <reason>`, and the reason names it: `unconfigured`, `signature`, `expired` (`copy` is a URL used on another copy's route, `malformed` one minted before copies were signed) |
 | Images blank with nothing in the API log at all | The browser never sent the request. `CALLBACK_URL` points somewhere unreachable, or it is `http://` on an `https://` page and is dropped as mixed content |

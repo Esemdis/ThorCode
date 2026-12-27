@@ -19,7 +19,7 @@
 const fs = require('node:fs/promises');
 const path = require('node:path');
 const {
-  archiveRoot, thumbCacheRoot, clipCacheRoot, publicCacheRoot,
+  archiveRoot, thumbCacheRoot, displayCacheRoot, clipCacheRoot, publicCacheRoot,
 } = require('./mediaPaths');
 
 /**
@@ -81,22 +81,34 @@ function archiveWarning({ root, readable, reason }) {
     + ' and video will 404 until it is back.';
 }
 
+// Every cache folder the API writes to, and what answers 500 when it cannot.
+// All of it is about files not made yet: what is already cached is only read.
+const CACHES = [
+  [thumbCacheRoot, 'new photo thumbnails'],
+  [displayCacheRoot, 'photos not opened before'],
+  [clipCacheRoot, 'new shared moments'],
+  [publicCacheRoot, 'share links and album downloads not opened before'],
+];
+
 /**
- * The cache folders this process cannot write to, as `{ dir, reason }`.
+ * The cache folders this process cannot write to, as `{ dir, reason, breaks }`.
  *
  * The archive being readable says nothing about them. When the container went
- * from root to 99:100 (THO-1017), a cache folder root had made stayed readable,
- * so photographs kept loading, while a public share link, which writes a
- * scrubbed copy on first opening, could only answer 500.
+ * from root to 99:100 (THO-1017), a cache folder root had made stayed readable:
+ * everything already cached was still served, and only what had to be written
+ * first answered 500.
  *
  * A folder that is not there yet is made on first use, so what counts then is
- * whether its nearest existing parent can be written to. Only the folders are
- * asked, not the files in them: the runbook's `find` is the full check.
+ * whether its nearest existing parent can be written to; several missing under
+ * one locked parent are one entry, with everything it breaks. Only the folders
+ * are asked, not the files in them: the runbook's `find` is the full check.
+ *
+ * @returns {Promise<{dir: string, reason: string, breaks: string[]}[]>}
  */
 async function unwritableCaches() {
-  const blocked = [];
-  for (const wanted of [thumbCacheRoot(), clipCacheRoot(), publicCacheRoot()]) {
-    let dir = wanted;
+  const blocked = new Map();
+  for (const [rootOf, breaks] of CACHES) {
+    let dir = rootOf();
     for (;;) {
       try {
         await fs.access(dir, fs.constants.W_OK | fs.constants.X_OK);
@@ -106,22 +118,24 @@ async function unwritableCaches() {
           dir = path.dirname(dir);
           continue;
         }
-        // Three missing caches under one locked parent are one problem.
-        if (!blocked.some((b) => b.dir === dir)) blocked.push({ dir, reason: err.code || 'unknown' });
+        const entry = blocked.get(dir) ?? { dir, reason: err.code || 'unknown', breaks: [] };
+        entry.breaks.push(breaks);
+        blocked.set(dir, entry);
         break;
       }
     }
   }
-  return blocked;
+  return [...blocked.values()];
 }
 
 /** One line for the startup log, or null when every cache can be written. */
 function cacheWarning(blocked) {
   if (!blocked.length) return null;
-  const where = blocked.map(({ dir, reason }) => `${dir} (${reason})`).join(', ');
-  return `[media] cannot write to ${where}: public share links, shared moments and new`
-    + ' thumbnails will fail with a 500. Check who owns the media share;'
-    + ' see "The Unraid container template" in docs/concert-media-runbook.md.';
+  const where = blocked
+    .map(({ dir, reason, breaks }) => `${dir} (${reason}; breaks ${breaks.join(', ')})`)
+    .join('; ');
+  return `[media] cannot write to ${where}. These answer 500 until it can. Check who owns the`
+    + ' media share: see "The Unraid container template" in docs/concert-media-runbook.md.';
 }
 
 module.exports = {
