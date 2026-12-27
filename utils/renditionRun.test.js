@@ -63,6 +63,18 @@ describe('runChild (THO-1101)', () => {
     await expect(runChild(bin, argv)).rejects.toThrow(/exited 1: why \/ again$/);
   });
 
+  it('keeps the line that ended it last, though it was logged earlier too', async () => {
+    const [bin, argv] = nodeTho1101('console.error("the error\\nw1\\nw2\\nw3\\nthe error"); process.exit(1)');
+    await expect(runChild(bin, argv)).rejects.toThrow(/exited 1: w2 \/ w3 \/ the error$/);
+  });
+
+  it('does not count ffmpeg\'s notes about repeated lines as lines', async () => {
+    const [bin, argv] = nodeTho1101(
+      'console.error("why"); for (let n = 1; n < 5; n++) console.error(`again\\n    Last message repeated ${n} times`); process.exit(1)',
+    );
+    await expect(runChild(bin, argv)).rejects.toThrow(/exited 1: why \/ again$/);
+  });
+
   it('keeps the error that ended it behind a flood of warnings', async () => {
     const [bin, argv] = nodeTho1101(
       'for (let i = 0; i < 5000; i++) console.error("warning " + i); console.error("the error"); process.exitCode = 1',

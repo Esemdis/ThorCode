@@ -29,9 +29,16 @@ const describeLimit = (ms) => (ms >= 60_000
 // How much of each end of a child's stderr is kept, in characters.
 const STDERR_KEEP = 4000;
 
-// The last three different lines. One line repeated would otherwise push out
-// the one before it that says why.
-const lastLines = (text) => [...new Set(text.trim().split('\n'))].slice(-3).join(' / ');
+// ffmpeg's own note in place of a repeated line, a different one for every count.
+const REPEAT_NOTE = /^\s*Last message repeated \d+ times\s*$/;
+
+// The last three different lines, each where it last appeared, so the one that
+// ended the run is always kept. One line repeated would otherwise push out the
+// line before it that says why.
+function lastLines(text) {
+  const lines = text.trim().split('\n').filter((line) => !REPEAT_NOTE.test(line));
+  return [...new Set(lines.reverse())].slice(0, 3).reverse().join(' / ');
+}
 
 /**
  * Run a child process, resolving with its stdout. Rejects with its stderr, or
