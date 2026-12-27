@@ -1265,6 +1265,15 @@ describe('checkDuplicateConcert and one night linked to different acts (THO-1361
       for (const day of [23, 26]) expect((await opethOn(day, source)).isDuplicate).toBe(false);
       expect((await opethOn(22, source)).isDuplicate).toBe(true);
     }
+    const longRoom = (name, over) => inRoom(name, { name: `${name} @ Kulturhuset Stadsteatern Studion`, venue: 'Kulturhuset Stadsteatern Studion', ...over });
+    const nextDoor = (over, bandIds = [9]) => checkDuplicateConcert({
+      concert: { ...longRoom('Opeth'), id: undefined, source: 'songkick', concert_date: '2027-04-23T19:00:00Z', ...over },
+      bandIds, bandNames: ['Opeth'], tx: txTho1361([longRoom('Vana')]),
+    });
+    expect((await nextDoor()).isDuplicate).toBe(false);
+    // Unless somebody is on both, when it is one show two sources date apart.
+    expect((await nextDoor({ metadata: '["Opeth","Vana"]' })).isDuplicate).toBe(true);
+    expect((await nextDoor({}, [2])).isDuplicate).toBe(true);
     // A festival's days still join, named for its grounds or for itself.
     expect((await opethOn(23, 'bandsintown', { festival: true })).isDuplicate).toBe(true);
     const graspop = (name) => inRoom(name, { name: `${name} @ Graspop Metal Meeting`, venue: 'Festivalpark Stenehei' });
@@ -1274,8 +1283,8 @@ describe('checkDuplicateConcert and one night linked to different acts (THO-1361
     })).isDuplicate).toBe(true);
     // Two stages on one day, which nothing else says are one event.
     expect((await checkDuplicateConcert({
-      concert: { ...graspop('Opeth'), id: undefined, venue: 'Marquee' },
-      bandIds: [9], bandNames: ['Opeth'], tx: txTho1361([{ ...graspop('Vana'), venue: 'South Stage' }]),
+      concert: { ...graspop('Opeth'), name: 'Opeth @ Graspop', id: undefined, venue: 'Marquee' },
+      bandIds: [9], bandNames: ['Opeth'], tx: txTho1361([{ ...graspop('Vana'), name: 'Vana @ Graspop', venue: 'South Stage' }]),
     })).isDuplicate).toBe(true);
   });
 

@@ -477,6 +477,10 @@ function findStoredMatch(concert, bandIds, candidates, bandNames, upgraded = new
       // a week away. A flagged festival can be named for its grounds.
       const namesAnEvent = concert.festival || isFestival(row)
         || (eventLabel(concert, bandNames) && eventLabel(row, storedBandNames(row)));
+      // The room's name can be long enough for two such titles to read alike
+      // whole. On another day they are only one show if somebody is on both.
+      if (!namesAnEvent && gap(row) > 0 && isFallbackName(concert.name) && isFallbackName(row.name)
+        && !sharesABand(row) && !namesTheSameAct(row)) return false;
       const normalized = normalizeEventName(concert.name);
       const norm = namesAnEvent && normalized.length >= MIN_EVENT_NAME
         ? stringSimilarity(normalized, normalizeEventName(row.name))
