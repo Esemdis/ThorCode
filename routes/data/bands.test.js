@@ -952,6 +952,15 @@ describe('POST /bulk', () => {
         data: [{ concert: 100, band: 1, notify_pending: false }, { concert: 100, band: 3, notify_pending: false }],
         skipDuplicates: true,
       });
+
+      // The other way round, on a lineup that names a support nobody had stored.
+      prisma.band.findMany.mockResolvedValue([{ id: 1, name: 'Northlane', ticketmaster_id: null }, { id: 2, name: 'Vana', ticketmaster_id: null }]);
+      const stored = {
+        id: 55, event_id: null, ...headline, concert_date: new Date(headline.concert_date),
+        bands: [{ band: 1, band_rel: { name: 'Northlane' } }],
+      };
+      prisma.concert.findMany.mockResolvedValue([stored]);
+      expect((await tho968Send([support])).body).toMatchObject({ inserted: 0, duplicates: 1 });
     });
 
     it('lets a show rolled back to its savepoint leave no trace, so the same night after it still goes in', async () => {

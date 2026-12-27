@@ -1226,13 +1226,53 @@ describe('checkDuplicateConcert and one night linked to different acts (THO-1361
     expect(existingConcert.id).toBe(1);
   });
 
-  it('links the whole known lineup to a row it shares no band with, and only then', async () => {
+  it('links the whole known lineup when the act is all that joins them, and only then', async () => {
     const merge = (row) => checkDuplicateConcert({
       concert: incomingNorthlane(), bandIds: [1], bandNames: ['Northlane'], lineupIds: [1, 2, 3], tx: txTho1361([row]),
     });
     expect((await merge(storedVana())).linked).toEqual([1, 2, 3]);
-    const synced = storedVana({ bands: [{ band: 1, band_rel: { name: 'Northlane' } }] });
-    expect((await merge(synced)).linked).toEqual([1]);
+    // Found by the room or by a shared band, as before.
+    expect((await merge(storedVana({ venue: 'O2 Ritz' }))).linked).toEqual([1]);
+    expect((await merge(storedVana({ bands: [{ band: 1, band_rel: { name: 'Northlane' } }] }))).linked).toEqual([1]);
+  });
+
+  it('keeps a title that says more in brackets apart, but not a country', async () => {
+    const titled = (name) => check(incomingNorthlane({ name, metadata: null }), storedVana());
+    expect((await titled('Vana (A Tribute)')).isDuplicate).toBe(false);
+    expect((await titled('Vana (Afterparty)')).isDuplicate).toBe(false);
+    expect((await titled('Vana (UK)')).isDuplicate).toBe(true);
+    const stored = (name) => check(incomingNorthlane({ metadata: null }), storedVana({ name }));
+    expect((await stored('Northlane (A Tribute)')).isDuplicate).toBe(false);
+    expect((await stored('Northlane (AUS)')).isDuplicate).toBe(true);
+    expect((await stored('Northlane: A Tribute')).isDuplicate).toBe(false);
+  });
+
+  it('does not match a band named in symbols on an untitled show', async () => {
+    const { isDuplicate } = await checkDuplicateConcert({
+      concert: incomingNorthlane({ name: '???', metadata: null }), bandIds: [7], bandNames: ['!!!'],
+      tx: txTho1361([storedVana({ name: null, metadata: null })]),
+    });
+    expect(isDuplicate).toBe(false);
+  });
+
+  it("does not take another day's show in the room for one of three acts' show there", async () => {
+    const opeth = (over) => ({
+      concert: incomingNorthlane({ name: 'Opeth', venue: 'O2 Ritz', source: 'songkick', metadata: '["Opeth"]', concert_date: '2027-04-26T18:00:00Z', ...over }),
+      bandIds: [9], bandNames: ['Opeth'],
+    });
+    const threeActs = {
+      name: 'Northlane', venue: 'O2 Ritz',
+      bands: [1, 2, 3].map((band) => ({ band, band_rel: { name: `Band ${band}` } })),
+    };
+    const into = (show, row) => checkDuplicateConcert({ ...show, tx: txTho1361([storedVana(row)]) });
+
+    expect((await into(opeth(), threeActs)).isDuplicate).toBe(false);
+    // As before: a festival's days, and one day. No venue, so only the city rule can match.
+    const noRoom = { ...threeActs, venue: null };
+    expect((await into(opeth({ venue: null }), { ...noRoom, festival: true })).isDuplicate).toBe(true);
+    expect((await into(opeth({ venue: null, festival: true }), noRoom)).isDuplicate).toBe(true);
+    expect((await into(opeth({ venue: null, concert_date: '2027-04-22T18:00:00Z' }), noRoom)).isDuplicate).toBe(true);
+    expect((await into(opeth({ venue: null }), noRoom)).isDuplicate).toBe(false);
   });
 
   it('keeps two shows that share only a promoter', async () => {

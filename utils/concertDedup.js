@@ -405,7 +405,20 @@ const CANDIDATE_FIELDS = {
 };
 
 /**
- * The stored row an incoming concert belongs to, or null.
+ * A title in canonical form with what it says in brackets kept, which
+ * canonicalBandName drops as a disambiguator: "Vana (A Tribute)" is not Vana.
+ * One as short as "(UK)" or "(AUS)" still goes.
+ */
+function wholeTitle(name) {
+  const title = (name ?? '').trimEnd();
+  const open = title.lastIndexOf('(');
+  const saysMore = open !== -1 && title.length - open > '(AUS)'.length;
+  return canonicalBandName(saysMore ? title.replace(/[()]/g, ' ') : title);
+}
+
+/**
+ * The stored row an incoming concert belongs to, or null, and whether only the
+ * last rule found it.
  *
  * Five rules, tried in order of how much they take on trust, each one confined
  * to candidates in the same place. Within a rule the longest bill wins, and the
@@ -415,6 +428,7 @@ const CANDIDATE_FIELDS = {
  * @param {string[]} bandNames - the incoming concert's own band names
  * @param {Set<number>} [upgraded] - ids the cluster check has just found to be
  *   a festival, which the rows themselves do not say yet
+ * @returns {{stored: object|null, byActAlone: boolean}}
  */
 function findStoredMatch(concert, bandIds, candidates, bandNames, upgraded = new Set()) {
   const gap = (row) => dayGap(concert.concert_date, row.concert_date);
@@ -445,11 +459,12 @@ function findStoredMatch(concert, bandIds, candidates, bandNames, upgraded = new
   // weekend share acts as a matter of course.
   const canonicalNames = (names) => names.map(canonicalBandName).filter(Boolean);
   const incomingBands = canonicalNames(bandNames);
-  const incomingTitle = canonicalBandName(concert.name);
+  const incomingTitle = wholeTitle(concert.name);
+  const incomingLineup = billedActs({ metadata: concert.metadata });
   const namesTheSameAct = (row) => {
     if (concert.festival || isFestival(row)) return false;
-    const storedTitle = canonicalBandName(row.name);
-    return canonicalNames(storedBandNames(row)).some((name) => name === incomingTitle || billedActs(concert).has(name))
+    const storedTitle = wholeTitle(row.name);
+    return canonicalNames(storedBandNames(row)).some((name) => name === incomingTitle || incomingLineup.has(name))
       || incomingBands.some((name) => name === storedTitle || billedActs(row).has(name));
   };
 
@@ -496,7 +511,10 @@ function findStoredMatch(concert, bandIds, candidates, bandNames, upgraded = new
     (row) => {
       if (separateNight(row)) return false;
       const bill = eitherIsBill(row);
-      if (bandIds.length > 0 && !sharesABand(row) && !bill) return false;
+      // Three acts on a row do not make another day's show, by nobody on it,
+      // the same event. A festival's days do, and so does one day in one room.
+      const oneBill = bill && (gap(row) === 0 || concert.festival || isFestival(row));
+      if (bandIds.length > 0 && !sharesABand(row) && !oneBill) return false;
       if (gap(row) > (bill ? WINDOW_DAYS : SLIP_DAYS)) return false;
       // Two rooms that clearly disagree are two events — unless both rows are
       // festivals, where each source names the same ground differently
@@ -507,19 +525,19 @@ function findStoredMatch(concert, bandIds, candidates, bandNames, upgraded = new
       }
       return true;
     },
-
-    // One listing links the headliner and the other only a support act, which
-    // share no band but name each other (THO-1361). Last, so that it decides
-    // only for a show that would otherwise be stored as a second one.
-    (row) => gap(row) === 0 && namesTheSameAct(row),
   ];
 
+  // One listing links the headliner and the other only a support act, which
+  // share no band but name each other (THO-1361). Last, so that it decides only
+  // for a show that would otherwise be stored as a second one.
+  const byActAlone = (row) => gap(row) === 0 && namesTheSameAct(row);
+
   const here = candidates.filter((row) => nearby(concert, row));
-  for (const rule of rules) {
+  for (const rule of [...rules, byActAlone]) {
     const [best] = here.filter(rule).sort((a, b) => b.bands.length - a.bands.length || a.id - b.id);
-    if (best) return best;
+    if (best) return { stored: best, byActAlone: rule === byActAlone };
   }
-  return null;
+  return { stored: null, byActAlone: false };
 }
 
 /**
@@ -630,9 +648,8 @@ function adoptedTime(stored, incoming) {
  * duplicate it was.
  *
  * @param {number[]} [lineupIds] - every known band the concert's lineup names.
- *   An insert links them all, so a merge into a row that shares none of
- *   `bandIds` does too: until THO-1361 most of those were inserts. A row that
- *   shares one has been synced before, and its bill is left as it was.
+ *   An insert links them all, so a merge made by the last rule alone does too:
+ *   without that rule it was an insert. Other merges link `bandIds`, as before.
  * @param {object[]} [candidates] - the stored rows in this concert's window,
  *   already read. /bulk passes them from one read for its whole batch
  *   (utils/bulkCandidates.js, THO-968); left out, they are read here. Must be
@@ -676,7 +693,7 @@ async function checkDuplicateConcert({ concert, bandIds, bandNames = [], lineupI
     }
   }
 
-  const stored = findStoredMatch(concert, bandIds, candidates, bandNames, upgraded);
+  const { stored, byActAlone } = findStoredMatch(concert, bandIds, candidates, bandNames, upgraded);
   if (!stored) return { ...nothing, upgraded: [...upgraded] };
 
   const data = mergedFields(stored, concert);
@@ -684,8 +701,7 @@ async function checkDuplicateConcert({ concert, bandIds, bandNames = [], lineupI
     await tx.concert.update({ where: { id: stored.id }, data });
   }
 
-  const known = stored.bands.some((ref) => bandIds.includes(ref.band));
-  const toLink = [...new Set([...bandIds, ...(known ? [] : lineupIds)])];
+  const toLink = [...new Set([...bandIds, ...(byActAlone ? lineupIds : [])])];
   const alreadyOnBill = await tx.concertBandReference.findMany({
     where: { concert: stored.id, band: { in: toLink } },
     select: { band: true },
