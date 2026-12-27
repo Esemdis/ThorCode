@@ -1106,13 +1106,32 @@ describe('deduplicateConcerts and one night linked to different acts (THO-1359)'
     }
   });
 
+  it("keeps the kept row's own position and link when both rows have them", () => {
+    const merged = deduplicateConcerts([
+      { ...theRest, url: 'https://tickets.example/1' },
+      { ...vanaOnly, latitude: '53.480', longitude: '-2.250', url: 'https://tickets.example/2' },
+    ]);
+    expect(merged).toHaveLength(1);
+    expect(merged[0]).toMatchObject({
+      venue: 'O2 Ritz', latitude: '53.474', longitude: '-2.241', url: 'https://tickets.example/1',
+    });
+  });
+
+  it('takes the position of the other row when its own cannot be read', () => {
+    const [merged] = deduplicateConcerts([{ ...vanaOnly, latitude: 'N/A', longitude: 'N/A' }, theRest]);
+    expect([merged.latitude, merged.longitude]).toEqual(['53.474', '-2.241']);
+  });
+
   it('never makes a position out of two rows', () => {
     const [merged] = deduplicateConcerts([{ ...vanaOnly, latitude: '53.4', longitude: null }, theRest]);
     expect([merged.latitude, merged.longitude]).toEqual(['53.474', '-2.241']);
   });
 
   it('reads the band a longer title opens with', () => {
-    const titles = ['Northlane - Mirror Tour', 'Northlane: EU/UK 2027', 'Northlane @ Academy 2', 'Northlane at Academy 2'];
+    const titles = [
+      'Northlane - Mirror Tour', 'Northlane: EU/UK 2027', 'Northlane @ Academy 2', 'Northlane at Academy 2', 'Northlane At Academy 2',
+      'Northlane – Mirror Tour',
+    ];
     for (const name of titles) {
       expect(deduplicateConcerts([{ ...vanaOnly, name }, theRest])).toHaveLength(1);
       expect(deduplicateConcerts([{ ...theRest, name }, { ...vanaOnly, name }])).toHaveLength(1);
