@@ -406,14 +406,10 @@ const CANDIDATE_FIELDS = {
 
 /**
  * A title in canonical form with what it says in brackets kept, which
- * canonicalBandName drops as a disambiguator: "Vana (A Tribute)" is not Vana.
- * One as short as "(UK)" or "(AUS)" still goes.
+ * canonicalBandName drops as a disambiguator: "Vana (Afterparty)" is not Vana.
  */
 function wholeTitle(name) {
-  const title = (name ?? '').trimEnd();
-  const open = title.lastIndexOf('(');
-  const saysMore = open !== -1 && title.length - open > '(AUS)'.length;
-  return canonicalBandName(saysMore ? title.replace(/[()]/g, ' ') : title);
+  return canonicalBandName((name ?? '').replace(/[()]/g, ' '));
 }
 
 /**
@@ -476,8 +472,13 @@ function findStoredMatch(concert, bandIds, candidates, bandNames, upgraded = new
     (row) => {
       if (!concert.name || !row.name) return false;
       const raw = stringSimilarity(concert.name, row.name);
+      // "Northlane @ Fållan" and "Opeth @ Fållan" name a room and no event.
+      // Read as one, the second band's show was dropped into the first's, up to
+      // a week away. A flagged festival can be named for its grounds.
+      const namesAnEvent = concert.festival || isFestival(row)
+        || (eventLabel(concert, bandNames) && eventLabel(row, storedBandNames(row)));
       const normalized = normalizeEventName(concert.name);
-      const norm = normalized.length >= MIN_EVENT_NAME
+      const norm = namesAnEvent && normalized.length >= MIN_EVENT_NAME
         ? stringSimilarity(normalized, normalizeEventName(row.name))
         : 0;
       if (Math.max(raw, norm) < NAME_SIM) return false;
@@ -513,7 +514,9 @@ function findStoredMatch(concert, bandIds, candidates, bandNames, upgraded = new
       const bill = eitherIsBill(row);
       // Three acts on a row do not make another day's show, by nobody on it,
       // the same event. A festival's days do, and so does one day in one room.
-      const oneBill = bill && (gap(row) === 0 || concert.festival || isFestival(row));
+      // So does a day's slip between two sources when one names the other's act.
+      const oneBill = bill && (gap(row) === 0 || concert.festival || isFestival(row)
+        || (gap(row) <= SLIP_DAYS && namesTheSameAct(row)));
       if (bandIds.length > 0 && !sharesABand(row) && !oneBill) return false;
       if (gap(row) > (bill ? WINDOW_DAYS : SLIP_DAYS)) return false;
       // Two rooms that clearly disagree are two events — unless both rows are

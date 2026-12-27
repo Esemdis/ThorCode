@@ -1236,14 +1236,13 @@ describe('checkDuplicateConcert and one night linked to different acts (THO-1361
     expect((await merge(storedVana({ bands: [{ band: 1, band_rel: { name: 'Northlane' } }] }))).linked).toEqual([1]);
   });
 
-  it('keeps a title that says more in brackets apart, but not a country', async () => {
+  it('keeps a title that says more in brackets apart', async () => {
     const titled = (name) => check(incomingNorthlane({ name, metadata: null }), storedVana());
     expect((await titled('Vana (A Tribute)')).isDuplicate).toBe(false);
     expect((await titled('Vana (Afterparty)')).isDuplicate).toBe(false);
-    expect((await titled('Vana (UK)')).isDuplicate).toBe(true);
+    expect((await titled('Vana (DJ)')).isDuplicate).toBe(false);
     const stored = (name) => check(incomingNorthlane({ metadata: null }), storedVana({ name }));
     expect((await stored('Northlane (A Tribute)')).isDuplicate).toBe(false);
-    expect((await stored('Northlane (AUS)')).isDuplicate).toBe(true);
     expect((await stored('Northlane: A Tribute')).isDuplicate).toBe(false);
   });
 
@@ -1253,6 +1252,49 @@ describe('checkDuplicateConcert and one night linked to different acts (THO-1361
       tx: txTho1361([storedVana({ name: null, metadata: null })]),
     });
     expect(isDuplicate).toBe(false);
+  });
+
+  it("does not take two bands' shows in one room for one event because the titles name the room", async () => {
+    const inRoom = (name, over) => ({ ...storedVana({ name: `${name} @ The Fonda Theatre`, venue: 'The Fonda Theatre', metadata: null }), ...over });
+    const opethOn = (day, source, over) => checkDuplicateConcert({
+      concert: { ...inRoom('Opeth'), id: undefined, source, concert_date: `2027-04-${day}T19:00:00Z`, ...over },
+      bandIds: [9], bandNames: ['Opeth'], tx: txTho1361([inRoom('Vana')]),
+    });
+
+    for (const source of ['bandsintown', 'songkick']) {
+      for (const day of [23, 26]) expect((await opethOn(day, source)).isDuplicate).toBe(false);
+      expect((await opethOn(22, source)).isDuplicate).toBe(true);
+    }
+    // A festival's days still join, named for its grounds or for itself.
+    expect((await opethOn(23, 'bandsintown', { festival: true })).isDuplicate).toBe(true);
+    const graspop = (name) => inRoom(name, { name: `${name} @ Graspop Metal Meeting`, venue: 'Festivalpark Stenehei' });
+    expect((await checkDuplicateConcert({
+      concert: { ...graspop('Opeth'), id: undefined, concert_date: '2027-04-23T19:00:00Z' },
+      bandIds: [9], bandNames: ['Opeth'], tx: txTho1361([graspop('Vana')]),
+    })).isDuplicate).toBe(true);
+    // Two stages on one day, which nothing else says are one event.
+    expect((await checkDuplicateConcert({
+      concert: { ...graspop('Opeth'), id: undefined, venue: 'Marquee' },
+      bandIds: [9], bandNames: ['Opeth'], tx: txTho1361([{ ...graspop('Vana'), venue: 'South Stage' }]),
+    })).isDuplicate).toBe(true);
+  });
+
+  it("merges two sources' dates a day apart when one names an act of the other's three", async () => {
+    const threeActs = storedVana({
+      name: 'Northlane @ The Fonda Theatre', venue: 'The Fonda Theatre',
+      bands: ['Northlane', 'Vana', 'Cenobia'].map((name, i) => ({ band: i + 1, band_rel: { name } })),
+    });
+    const dayseeker = (over) => checkDuplicateConcert({
+      concert: incomingNorthlane({
+        name: 'Dayseeker and Northlane', venue: 'The Fonda Theatre', source: 'songkick',
+        metadata: '["Dayseeker","Northlane"]', concert_date: '2027-04-23T03:00:00Z', ...over,
+      }),
+      bandIds: [9], bandNames: ['Dayseeker'], tx: txTho1361([threeActs]),
+    });
+
+    expect((await dayseeker()).isDuplicate).toBe(true);
+    expect((await dayseeker({ concert_date: '2027-04-24T03:00:00Z' })).isDuplicate).toBe(false);
+    expect((await dayseeker({ source: 'bandsintown' })).isDuplicate).toBe(false);
   });
 
   it("does not take another day's show in the room for one of three acts' show there", async () => {
@@ -1267,6 +1309,7 @@ describe('checkDuplicateConcert and one night linked to different acts (THO-1361
     const into = (show, row) => checkDuplicateConcert({ ...show, tx: txTho1361([storedVana(row)]) });
 
     expect((await into(opeth(), threeActs)).isDuplicate).toBe(false);
+    expect((await into(opeth({ concert_date: '2027-04-23T18:00:00Z' }), threeActs)).isDuplicate).toBe(false);
     // As before: a festival's days, and one day. No venue, so only the city rule can match.
     const noRoom = { ...threeActs, venue: null };
     expect((await into(opeth({ venue: null }), { ...noRoom, festival: true })).isDuplicate).toBe(true);
