@@ -29,7 +29,7 @@ const path = require('node:path');
 const { randomUUID } = require('node:crypto');
 const sharp = require('sharp');
 const {
-  thumbPath, thumbCacheRoot, posterPath, slugSegment,
+  thumbPath, displayCacheRoot, posterPath, slugSegment,
 } = require('./mediaPaths');
 
 // Twice the widest the grid renders a tile, so it stays sharp on a retina
@@ -55,7 +55,7 @@ const DISPLAY_OUTPUT = {
 // In the same disposable cache as the thumbnails, beside them, and keyed the
 // same way: by the checksum of the photograph it depicts.
 function displayPath(sha256) {
-  return path.join(path.dirname(thumbCacheRoot()), 'display', `${slugSegment(sha256)}.webp`);
+  return path.join(displayCacheRoot(), `${slugSegment(sha256)}.webp`);
 }
 
 const exists = (p) => access(p).then(() => true, () => false);

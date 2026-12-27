@@ -193,6 +193,10 @@ function encoderArgs({ vcodec, crf, maxrateMbps, preset }) {
       '-rc', 'vbr',
       '-cq', String(crf),
       '-b:v', '0',
+      // No B-frames. With them, NVENC gave some phone clips decode times so far
+      // from their presentation times that the mp4 muxer refused the packets
+      // ("pts/dts pair unsupported"), and the whole encode or cut failed.
+      '-bf', '0',
       ...ceiling,
     ];
   }
@@ -225,7 +229,9 @@ function ffmpegArgs({
     // treating a closed stdin as a keypress has ended runs early before.
     '-nostdin',
     '-hide_banner',
-    '-loglevel', 'error',
+    // Warnings too: the muxer says why it refuses a packet only as a warning,
+    // and the error after it reads "Not yet implemented in FFmpeg".
+    '-loglevel', 'warning',
     ...hwaccelArgs(vcodec),
     // A shared moment. Before -i, so ffmpeg seeks the input rather than
     // decoding and discarding everything up to the start — and since this
