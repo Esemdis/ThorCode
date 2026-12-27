@@ -9,7 +9,7 @@
 const express = require('express');
 const router = express.Router();
 const { validationResult, body } = require('express-validator');
-const { checkDuplicateConcert, deduplicateByCoords, mergedFields, haversineKm, sourcesOf, CANDIDATE_FIELDS } = require('../../../utils/concertDedup');
+const { checkDuplicateConcert, deduplicateByCoords, mergedFields, haversineKm, isFallbackName, sourcesOf, CANDIDATE_FIELDS } = require('../../../utils/concertDedup');
 const { cleanLineupJson } = require('../../../utils/lineupNames');
 const { loadBandMatcher } = require('../../../utils/bandLookup');
 const auth = require('../../../auth/verifyJWT');
@@ -81,6 +81,9 @@ function movedFields(existing, incoming, now = new Date()) {
   if (venue && venue !== existing.venue && Number.isFinite(lat) && Number.isFinite(lng)
     && (!Number.isFinite(oldLat) || !Number.isFinite(oldLng) || haversineKm(oldLat, oldLng, lat, lng) > VENUE_MOVE_KM)) {
     Object.assign(moved, { venue, latitude: String(incoming.latitude), longitude: String(incoming.longitude) });
+    // "Northlane @ Fållan" names the room it has left. Kept, it took in the next
+    // band's "Opeth @ Fållan" as the same event (THO-1361).
+    if (incoming.name && incoming.name !== existing.name && isFallbackName(existing.name)) moved.name = incoming.name;
   }
   return moved;
 }
@@ -387,7 +390,7 @@ router.post(
           const bandNames = resolved.map((b) => b.name);
 
           const { isDuplicate, existingConcert, linked, merged, upgraded } = await checkDuplicateConcert({
-            concert, bandIds, bandNames, tx, notify, candidates: candidates.forShow(concert),
+            concert, bandIds, bandNames, lineupIds: lineupBandIds(metadata), tx, notify, candidates: candidates.forShow(concert),
           });
           // Every write the check made, mirrored for the shows after this one.
           // The festival flags are written whether or not this was a duplicate.

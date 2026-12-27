@@ -515,6 +515,24 @@ describe('POST /bulk', () => {
       expect(written()[0]).not.toHaveProperty('url');
     });
 
+    it('takes a new title along with a new venue when the old one named the room it left (THO-1361)', async () => {
+      const toCirkus = { concert_date: '2030-05-01T19:00:00Z', venue: 'Cirkus', latitude: '59.3247', longitude: '18.0991' };
+      const nameAfter = async (was, now, move = toCirkus) => {
+        prisma.concert.update.mockClear();
+        prisma.concert.findUnique.mockResolvedValue(stored({ name: was }));
+        await ingest(again({ ...move, name: now }));
+        return written()[0]?.name;
+      };
+
+      expect(await nameAfter('Gojira @ Annexet', 'Gojira @ Cirkus')).toBe('Gojira @ Cirkus');
+      // An event keeps its name wherever it is held, and a listing with no
+      // title never clears one.
+      expect(await nameAfter('Metal Night', 'Gojira @ Cirkus')).toBeUndefined();
+      expect(await nameAfter('Gojira @ Annexet', null)).toBeUndefined();
+      // Another day in the same room is still in the room it is named for.
+      expect(await nameAfter('Gojira @ Annexet', 'Gojira @ Globen Annexet', { concert_date: '2030-05-02T19:00:00Z' })).toBeUndefined();
+    });
+
     it('takes the new city along when the venue moves to another one (THO-1319)', async () => {
       prisma.concert.findUnique.mockResolvedValue(stored());
       prisma.city.findMany.mockResolvedValue([]);
@@ -931,6 +949,36 @@ describe('POST /bulk', () => {
       expect(res.body.duplicates).toBe(1);
       expect(prisma.concert.create).toHaveBeenCalledTimes(1);
       expect(res.body.details.duplicateConcerts[0]).toMatchObject({ index: 1, concertId: 100 });
+    });
+
+    it("stores one night once when a support's listing comes first, with everyone on it (THO-1361)", async () => {
+      prisma.band.findMany.mockResolvedValue([
+        { id: 1, name: 'Northlane', ticketmaster_id: null },
+        { id: 2, name: 'Vana', ticketmaster_id: null },
+        { id: 3, name: 'Cenobia', ticketmaster_id: null },
+      ]);
+      prisma.concertBandReference.findMany.mockResolvedValue([{ band: 2 }]);
+      const support = { ...concert('Academy 2', [{ band_id: 2 }]), name: 'Vana @ Academy 2', metadata: '["Vana"]' };
+      const headline = { ...concert('O2 Ritz', [{ band_id: 1 }]), name: 'Northlane', metadata: '["Northlane","Vana","Cenobia"]' };
+
+      const res = await tho968Send([support, headline]);
+
+      expect(res.body.details.errors).toEqual([]);
+      expect(res.body.inserted).toBe(1);
+      expect(res.body.duplicates).toBe(1);
+      expect(prisma.concertBandReference.createMany).toHaveBeenLastCalledWith({
+        data: [{ concert: 100, band: 1, notify_pending: false }, { concert: 100, band: 3, notify_pending: false }],
+        skipDuplicates: true,
+      });
+
+      // The other way round, on a lineup that names a support nobody had stored.
+      prisma.band.findMany.mockResolvedValue([{ id: 1, name: 'Northlane', ticketmaster_id: null }, { id: 2, name: 'Vana', ticketmaster_id: null }]);
+      const stored = {
+        id: 55, event_id: null, ...headline, concert_date: new Date(headline.concert_date),
+        bands: [{ band: 1, band_rel: { name: 'Northlane' } }],
+      };
+      prisma.concert.findMany.mockResolvedValue([stored]);
+      expect((await tho968Send([support])).body).toMatchObject({ inserted: 0, duplicates: 1 });
     });
 
     it('lets a show rolled back to its savepoint leave no trace, so the same night after it still goes in', async () => {

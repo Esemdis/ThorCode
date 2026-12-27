@@ -198,6 +198,60 @@ function bestEventName(current, incoming) {
 
 // ─── What a row is an event of ───────────────────────────────────────────────
 
+/** The words of a name, accents and case off, letters and digits of any script. */
+function wordsOf(value) {
+  return (value || '').normalize('NFD').replace(/\p{M}/gu, '').toLowerCase()
+    .split(/[^\p{L}\p{N}]+/u).filter(Boolean);
+}
+
+// The festival word a name ends in, or the ground one is held on.
+const FESTIVAL_END = /^(?:meeting|openair|.*festival(?:en|et)?|festival(?:plads|platz|park|gelande|terrein|omrade))$/;
+
+/**
+ * Whether a name is a festival's. Its festival word comes last, but for a year
+ * or the town: "Wacken Open Air", "Graspop Metal Meeting 2027, Dessel". In a
+ * room's more follows: "Festival Hall", "Open Air Theatre", "The Meeting House".
+ *
+ * A name that is neither for certain is not one. That can store a festival once
+ * a day, which shows; the other mistake loses a concert, which does not. A room
+ * named like a festival ("Stadtpark Open Air", "Ravinia Festival") cannot be
+ * told from one here, and can still lose a show.
+ */
+function saysFestival(name, city) {
+  const words = wordsOf((name || '').split(',')[0]);
+  if (words.some((word) => word.endsWith('fest'))) return true;
+  const town = new Set(wordsOf(city));
+  while (words.length > 1 && (/^\d{4}$/.test(words.at(-1)) || town.has(words.at(-1)))) words.pop();
+  return FESTIVAL_END.test(words.at(-1) ?? '') || (words.at(-2) === 'open' && words.at(-1) === 'air')
+    || words[0] === 'openair' || (words[0] === 'festival' && /^(?:de|del|des|di|du|d|of)$/.test(words[1] ?? ''));
+}
+
+/**
+ * Whether a label is the row's own room rather than an event. The two are often
+ * written differently: "O2 Ritz" is at "O2 Ritz Manchester", and "O2 Ritz
+ * Manchester" at "O2 Ritz". The city alone is no room, and neither is
+ * "Wacken" at "Wacken Open Air": festivals are named for both.
+ */
+function namesRoomOf(label, row) {
+  if (row.venue && venueSimilarity(label, row.venue) >= VENUE_SIM) return true;
+  const [words, venue, city] = [label, row.venue, row.city].map(wordsOf);
+  if (saysFestival(row.venue, row.city)) return false;
+  const room = new Set(venue);
+  const place = new Set([...venue, ...city]);
+  return words.some((word) => room.has(word)) && words.every((word) => place.has(word));
+}
+
+/** Whether a title is "Band @ Room" or "Band at Room". */
+function titledForRoom(row) {
+  const name = row.name || '';
+  const at = name.includes(' @ ') ? name.indexOf(' @ ') + 3 : name.toLowerCase().indexOf(' at ') + 4;
+  if (at < 4) return false;
+  const label = name.slice(at);
+  // Asked here too, since a label close enough to its venue is taken as the
+  // room before the words are looked at: "Sweden Rock" at "Sweden Rock Festival".
+  return !saysFestival(label, row.city) && !saysFestival(row.venue, row.city) && namesRoomOf(label, row);
+}
+
 /**
  * The event a row is listed under, or null when it names none.
  *
@@ -213,13 +267,13 @@ function eventLabel(row, bandNames = []) {
   if (!row.name || / at /i.test(row.name)) return null;
   const label = row.name.replace(/^[^@]+@\s*/i, '').trim();
   if (!label) return null;
-  if (row.venue && venueSimilarity(label, row.venue) >= VENUE_SIM) return null;
+  if (namesRoomOf(label, row)) return null;
   const canonical = canonicalBandName(label);
   if (canonical && bandNames.some((name) => canonicalBandName(name) === canonical)) return null;
   return label;
 }
 
-/** The band names on a stored row, for eventLabel. */
+/** The band names on a stored row. */
 function storedBandNames(row) {
   return (row.bands ?? []).map((ref) => ref.band_rel?.name).filter(Boolean);
 }
@@ -405,17 +459,28 @@ const CANDIDATE_FIELDS = {
 };
 
 /**
- * The stored row an incoming concert belongs to, or null.
+ * A title in canonical form with what it says in brackets kept, which
+ * canonicalBandName drops as a disambiguator: "Vana (Afterparty)" is not Vana.
+ */
+function wholeTitle(name) {
+  return canonicalBandName((name ?? '').replace(/[()]/g, ' '));
+}
+
+/**
+ * The stored row an incoming concert belongs to, or null, and whether only the
+ * last rule found it.
  *
- * Four rules, tried in order of how much they take on trust, each one confined
+ * Five rules, tried in order of how much they take on trust, each one confined
  * to candidates in the same place. Within a rule the longest bill wins, and the
  * lowest id breaks a tie, so the answer does not depend on the order Postgres
  * happened to return the rows in.
  *
+ * @param {string[]} bandNames - the incoming concert's own band names
  * @param {Set<number>} [upgraded] - ids the cluster check has just found to be
  *   a festival, which the rows themselves do not say yet
+ * @returns {{stored: object|null, byActAlone: boolean}}
  */
-function findStoredMatch(concert, bandIds, candidates, upgraded = new Set()) {
+function findStoredMatch(concert, bandIds, candidates, bandNames, upgraded = new Set()) {
   const gap = (row) => dayGap(concert.concert_date, row.concert_date);
   const sharesABand = (row) => row.bands.some((ref) => bandIds.includes(ref.band));
   const isFestival = (row) => !!row.festival || upgraded.has(row.id);
@@ -436,6 +501,26 @@ function findStoredMatch(concert, bandIds, candidates, upgraded = new Set()) {
     !!concert.source && concert.source === row.source && gap(row) > 0
     && !oneEvent && !(concert.festival && isFestival(row));
 
+  // Whether a band linked to one listing is on the other's bill, or is what the
+  // other is titled. Closer than sameNight, which folds rows for one answer: a
+  // merge here is for good. So a title is only matched on linked bands, since a
+  // lineup holds promoters too, and only whole, since "Northlane: A Tribute"
+  // opens with Northlane. A festival's bill says too little: two of them on one
+  // weekend share acts as a matter of course.
+  const incomingTitle = wholeTitle(concert.name);
+  const incomingLineup = billedActs({ metadata: concert.metadata });
+  // Whether any of the names is on the lineup, or is the title: as it is known
+  // or as it is written, for a band called "Polaris (AUS)".
+  const anyOn = (names, lineup, title) => names.some((name) => {
+    const act = canonicalBandName(name);
+    return act !== '' && (lineup.has(act) || title === act || title === wholeTitle(name));
+  });
+  const namesTheSameAct = (row) => {
+    if (concert.festival || isFestival(row)) return false;
+    return anyOn(storedBandNames(row), incomingLineup, incomingTitle)
+      || anyOn(bandNames, billedActs(row), wholeTitle(row.name));
+  };
+
   const rules = [
     // The same band cannot be in two places on one night.
     (row) => gap(row) === 0 && sharesABand(row),
@@ -444,6 +529,13 @@ function findStoredMatch(concert, bandIds, candidates, upgraded = new Set()) {
     (row) => {
       if (!concert.name || !row.name) return false;
       const raw = stringSimilarity(concert.name, row.name);
+      // "Northlane @ Fållan" and "Opeth @ Fållan" name a room and no event.
+      // Read as one, the second band's show was dropped into the first's, up to
+      // a week away. On another day they are one show only when two sources date
+      // it a day apart and somebody is on both.
+      const slipped = gap(row) <= SLIP_DAYS && !separateNight(row) && (sharesABand(row) || namesTheSameAct(row));
+      if (gap(row) > 0 && !slipped && !concert.festival && !isFestival(row)
+        && titledForRoom(concert) && titledForRoom(row)) return false;
       const normalized = normalizeEventName(concert.name);
       const norm = normalized.length >= MIN_EVENT_NAME
         ? stringSimilarity(normalized, normalizeEventName(row.name))
@@ -479,7 +571,12 @@ function findStoredMatch(concert, bandIds, candidates, upgraded = new Set()) {
     (row) => {
       if (separateNight(row)) return false;
       const bill = eitherIsBill(row);
-      if (bandIds.length > 0 && !sharesABand(row) && !bill) return false;
+      // Three acts on a row do not make another day's show, by nobody on it,
+      // the same event. A festival's days do, and so does one day in one room.
+      // So does a day's slip between two sources when one names the other's act.
+      const oneBill = bill && (gap(row) === 0 || concert.festival || isFestival(row)
+        || (gap(row) <= SLIP_DAYS && namesTheSameAct(row)));
+      if (bandIds.length > 0 && !sharesABand(row) && !oneBill) return false;
       if (gap(row) > (bill ? WINDOW_DAYS : SLIP_DAYS)) return false;
       // Two rooms that clearly disagree are two events — unless both rows are
       // festivals, where each source names the same ground differently
@@ -492,12 +589,17 @@ function findStoredMatch(concert, bandIds, candidates, upgraded = new Set()) {
     },
   ];
 
+  // One listing links the headliner and the other only a support act, which
+  // share no band but name each other (THO-1361). Last, so that it decides only
+  // for a show that would otherwise be stored as a second one.
+  const byActAlone = (row) => gap(row) === 0 && namesTheSameAct(row);
+
   const here = candidates.filter((row) => nearby(concert, row));
-  for (const rule of rules) {
+  for (const rule of [...rules, byActAlone]) {
     const [best] = here.filter(rule).sort((a, b) => b.bands.length - a.bands.length || a.id - b.id);
-    if (best) return best;
+    if (best) return { stored: best, byActAlone: rule === byActAlone };
   }
-  return null;
+  return { stored: null, byActAlone: false };
 }
 
 /**
@@ -607,6 +709,9 @@ function adoptedTime(stored, incoming) {
  * insert, if this turns out not to be a duplicate, and to say which kind of
  * duplicate it was.
  *
+ * @param {number[]} [lineupIds] - every known band the concert's lineup names.
+ *   An insert links them all, so a merge made by the last rule alone does too:
+ *   without that rule it was an insert. Other merges link `bandIds`, as before.
  * @param {object[]} [candidates] - the stored rows in this concert's window,
  *   already read. /bulk passes them from one read for its whole batch
  *   (utils/bulkCandidates.js, THO-968); left out, they are read here. Must be
@@ -618,7 +723,7 @@ function adoptedTime(stored, incoming) {
  *   cluster check flagged as a festival, written whether or not the concert
  *   turned out to be a duplicate.
  */
-async function checkDuplicateConcert({ concert, bandIds, bandNames = [], tx, notify = false, candidates }) {
+async function checkDuplicateConcert({ concert, bandIds, bandNames = [], lineupIds = [], tx, notify = false, candidates }) {
   const nothing = { isDuplicate: false, existingConcert: null, linked: [], merged: {}, upgraded: [] };
   if (!concert.concert_date) return nothing;
 
@@ -650,7 +755,7 @@ async function checkDuplicateConcert({ concert, bandIds, bandNames = [], tx, not
     }
   }
 
-  const stored = findStoredMatch(concert, bandIds, candidates, upgraded);
+  const { stored, byActAlone } = findStoredMatch(concert, bandIds, candidates, bandNames, upgraded);
   if (!stored) return { ...nothing, upgraded: [...upgraded] };
 
   const data = mergedFields(stored, concert);
@@ -658,11 +763,12 @@ async function checkDuplicateConcert({ concert, bandIds, bandNames = [], tx, not
     await tx.concert.update({ where: { id: stored.id }, data });
   }
 
+  const toLink = [...new Set([...bandIds, ...(byActAlone ? lineupIds : [])])];
   const alreadyOnBill = await tx.concertBandReference.findMany({
-    where: { concert: stored.id, band: { in: bandIds } },
+    where: { concert: stored.id, band: { in: toLink } },
     select: { band: true },
   });
-  const linked = [...new Set(bandIds)].filter(
+  const linked = toLink.filter(
     (id) => !alreadyOnBill.some((ref) => ref.band === id),
   );
   if (linked.length > 0) {
