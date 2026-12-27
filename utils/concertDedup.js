@@ -204,17 +204,24 @@ function wordsOf(value) {
     .split(/[^\p{L}\p{N}]+/u).filter(Boolean);
 }
 
-// What a building is called, as a word or the end of one: "Festival Hall",
-// "Festival Theatre" and "Festivalhalle" are rooms.
-const BUILDING = /(?:hall|halle|hallen|saal|theatre|theater|centre|center|house|haus|pavilion|club|studio)$/;
+// The festival word a name ends in, or the ground one is held on.
+const FESTIVAL_END = /^(?:festival|meeting|openair|festival(?:plads|platz|park|gelande|terrein|omrade))$/;
 
-/** Whether a name says festival. By the word: Festsaal and Manifesto are rooms. */
-function saysFestival(words) {
-  return words.some((word, i) => {
-    const next = words[i + 1] ?? '';
-    return word.endsWith('fest') || word === 'openair' || (word === 'open' && next === 'air')
-      || (word === 'meeting' && next === '') || (word.startsWith('festival') && !BUILDING.test(word) && !BUILDING.test(next));
-  });
+/**
+ * Whether a name is a festival's. Its festival word comes last, but for a year
+ * or the town: "Wacken Open Air", "Graspop Metal Meeting 2027, Dessel". In a
+ * room's more follows: "Festival Hall", "Open Air Theatre", "The Meeting House".
+ *
+ * A name that is neither for certain is not one. That can store a festival once
+ * a day, which shows; the other mistake loses a concert, which does not.
+ */
+function saysFestival(name, city) {
+  const words = wordsOf((name || '').split(',')[0]);
+  if (words.some((word) => word.endsWith('fest'))) return true;
+  const town = new Set(wordsOf(city));
+  while (words.length > 1 && (/^\d{4}$/.test(words.at(-1)) || town.has(words.at(-1)))) words.pop();
+  return FESTIVAL_END.test(words.at(-1) ?? '') || (words.at(-2) === 'open' && words.at(-1) === 'air')
+    || words[0] === 'openair' || (words[0] === 'festival' && /^(?:de|del|des|di|du|d|of)$/.test(words[1] ?? ''));
 }
 
 /**
@@ -226,7 +233,7 @@ function saysFestival(words) {
 function namesRoomOf(label, row) {
   if (row.venue && venueSimilarity(label, row.venue) >= VENUE_SIM) return true;
   const [words, venue, city] = [label, row.venue, row.city].map(wordsOf);
-  if (saysFestival(venue)) return false;
+  if (saysFestival(row.venue, row.city)) return false;
   const room = new Set(venue);
   const place = new Set([...venue, ...city]);
   return words.some((word) => room.has(word)) && words.every((word) => place.has(word));
@@ -240,7 +247,7 @@ function titledForRoom(row) {
   const label = name.slice(at);
   // Asked here too, since a label close enough to its venue is taken as the
   // room before the words are looked at: "Sweden Rock" at "Sweden Rock Festival".
-  return !saysFestival(wordsOf(label)) && !saysFestival(wordsOf(row.venue)) && namesRoomOf(label, row);
+  return !saysFestival(label, row.city) && !saysFestival(row.venue, row.city) && namesRoomOf(label, row);
 }
 
 /**

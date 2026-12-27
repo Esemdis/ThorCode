@@ -1308,7 +1308,9 @@ describe('checkDuplicateConcert and one night linked to different acts (THO-1361
       ['O2 Ritz', 'O2 Ritz Manchester'], ['O2 Ritz Manchester', 'O2 Ritz'], ['Debaser', 'Debaser Strand'],
       ['Fallan', 'Fållan Stora Scenen'], ['Festsaal', 'Festsaal Kreuzberg'],
       ['Festival Hall', 'Festival Hall'], ['Royal Festival Hall', 'Royal Festival Hall London'], ['Meeting Point', 'Meeting Point'],
-      ['Festivalhalle Durlach', 'Festivalhalle Durlach'], ['The Meeting House', 'The Meeting House'], ['Open House', 'Open House'],
+      ['Festivalhalle Durlach', 'Festivalhalle Durlach'], ['The Meeting House', 'The Meeting House'], ['Open Stage', 'Open Stage'], ['Studio On Air', 'Studio On Air'],
+      ['Open Air Theatre', 'Open Air Theatre'], ['Festival Concert Hall', 'Festival Concert Hall'], ['Festival Pier', 'Festival Pier'],
+      ['Festival Arts Centre', 'Festival Arts Centre'], ['Palais des Festivals', 'Palais des Festivals'], ['Arena Festivalna', 'Arena Festivalna'],
       ['Дом', 'Дом культуры'], ['O2 Ritz\n', 'O2 Ritz'],
     ]) {
       for (const at of ['@', 'at', 'AT']) {
@@ -1339,6 +1341,9 @@ describe('checkDuplicateConcert and one night linked to different acts (THO-1361
       ['Sweden Rock', ['Sweden Rock Festival', 'Sweden Rock Festival']], ['Summer Breeze', ['Summer Breeze Open Air', 'Summer Breeze Open Air']],
       ['Resurrection Fest', ['Resurrection', 'Resurrection']], ['Summer Breeze', ['Summer Breeze Openair', 'Summer Breeze Openair']],
       ['Openair Gampel', ['Openair Gampel', 'Openair Gampel']],
+      ['Graspop Metal Meeting 2027', ['Graspop Metal Meeting 2027', 'Graspop Metal Meeting 2027']], ['Graspop', ['Graspop Metal Meeting 2027', 'Graspop Metal Meeting 2027']],
+      ['Graspop', ['Graspop Metal Meeting, Dessel', 'Graspop Metal Meeting, Dessel']], ['Sweden Rock', ['Sweden Rock Festival Manchester', 'Sweden Rock Festival Manchester']],
+      ['Festival de Nîmes', ['Festival de Nîmes', 'Festival de Nîmes']],
     ]) {
       expect(await pairTho1361(
         northlaneAt({ title: `Northlane @ ${event}`, venue: venues[0] }), opethAt({ title: `Opeth @ ${event}`, venue: venues[1], day: 23 }),
