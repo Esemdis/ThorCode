@@ -557,4 +557,12 @@ describe('groupConcertsByBand and one tour whose dates list different bills (THO
       expect(groups).toEqual([[1, 3], [2]]);
     }
   });
+
+  it('keeps two headliners apart whom no lineup lists', () => {
+    const loathe = band(4, 'Loathe');
+    expect(groupConcertsByBand([
+      night(1, '2027-04-21', [vana, cenobia], { name: 'Northlane' }),
+      night(2, '2027-04-25', [vana, cenobia, loathe], { name: 'Architects' }),
+    ])).toHaveLength(2);
+  });
 });

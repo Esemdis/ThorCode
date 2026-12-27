@@ -293,12 +293,15 @@ async function newConcertsSince(bandIds, since, until) {
  * at a time, and the date that links its whole bill is often an older one.
  *
  * @param {Map<number, string>} tiers - the wishlist's band ids and their tiers
+ * @param {Date} since
+ * @param {number[]} [except] - ids of shows the caller has already read
  */
-async function upcomingBefore(tiers, since) {
+async function upcomingBefore(tiers, since, except = []) {
   const bandIds = [...tiers.keys()];
   const rows = await prisma.concert.findMany({
     where: {
       created_at: { lte: since },
+      id: { notIn: except },
       concert_date: { gte: startOfTodayUtc() },
       bands: { some: { band: { in: bandIds } } },
     },
@@ -438,6 +441,9 @@ router.post(
   }
 );
 
+// How many of the newest shows the Updates feed is made from.
+const RECENT_WINDOW = 300;
+
 // GET /wishlists/:id/recent-concerts — newest future concerts for this wishlist, grouped by band.
 // Fetches far more rows than it returns: a single band announcing a long tour used to
 // occupy every row of a flat top-30, so the window has to be wide enough that other
@@ -462,7 +468,7 @@ router.get(
           bands: { some: { band: { in: bandIds } } },
         },
         orderBy: { created_at: "desc" },
-        take: 300,
+        take: RECENT_WINDOW,
         select: {
           id: true,
           name: true,
@@ -503,9 +509,14 @@ router.get(
         })),
       }));
 
+      // A full window may have cut off the date that links a tour's whole bill.
+      const older = concerts.length < RECENT_WINDOW ? [] : await upcomingBefore(
+        wishlistBandMap, concerts.at(-1).created_at, concerts.map((c) => c.id),
+      );
+
       // Folded first, as the map's read is: one night stored as two rows was
       // two shows here (THO-1359).
-      res.json({ groups: groupConcertsByBand(deduplicateConcerts(result)) });
+      res.json({ groups: groupConcertsByBand(deduplicateConcerts(result), { alongside: older }) });
     } catch (error) {
       console.error("Error fetching recent concerts:", error);
       return res.status(500).json({ error: "Internal server error" });

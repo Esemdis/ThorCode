@@ -2688,6 +2688,44 @@ describe('the Updates panel and one tour listed with different bills (THO-1359)'
     const { where } = prisma.concert.findMany.mock.calls[0][0];
     expect(where.created_at).toEqual({ lte: lastVisit });
     expect(where.bands).toEqual({ some: { band: { in: [1, 2, 3] } } });
+    // Neither the bands' whole history nor acts the user does not follow.
+    expect(where.concert_date.gte.toISOString()).toBe(`${new Date().toISOString().slice(0, 10)}T00:00:00.000Z`);
+    expect(prisma.concert.findMany.mock.calls[0][0].select.bands.where).toEqual({ band: { in: [1, 2, 3] } });
+  });
+
+  it('is one group in the feed when the date linking the whole bill is older than its window', async () => {
+    const day = 24 * 60 * 60 * 1000;
+    const vanaDate = {
+      ...glasgowRow, id: 4, city: 'Leeds', latitude: '53.8', longitude: '-1.55',
+      concert_date: new Date('2099-04-23'), bands: [ref(2, 'Vana')],
+    };
+    const filler = Array.from({ length: 298 }, (_, i) => ({
+      ...glasgowRow, id: 1000 + i, name: null, created_at: new Date('2026-12-01'),
+      concert_date: new Date(Date.UTC(2100, 0, 1) + i * day), bands: [ref(1, 'Northlane')],
+    }));
+    const newest = [glasgowRow, vanaDate, ...filler];
+    const older = {
+      id: 90, name: 'Northlane', metadata: null, festival: false, concert_date: new Date('2099-04-10'),
+      bands: [ref(1, 'Northlane'), ref(2, 'Vana'), ref(3, 'Cenobia')],
+    };
+    prisma.concert.findMany.mockImplementation(async ({ take }) => (take ? newest.slice(0, take) : [older]));
+
+    const res = await request(app).get('/wishlists/7/recent-concerts').set(...authHeader({ id: 'user-1' }));
+
+    expect(res.status).toBe(200);
+    const tour = res.body.groups.filter((g) => g.concerts.some((c) => c.id === 3 || c.id === 4));
+    expect(tour.map((g) => g.concerts.map((c) => c.id))).toEqual([[3, 4]]);
+    const { where } = prisma.concert.findMany.mock.calls[1][0];
+    expect(where.created_at).toEqual({ lte: new Date('2026-12-01') });
+    expect(where.id).toEqual({ notIn: newest.map((c) => c.id) });
+  });
+
+  it('reads no older shows for the feed when its window held them all', async () => {
+    prisma.concert.findMany.mockResolvedValue(tourRows);
+
+    await request(app).get('/wishlists/7/recent-concerts').set(...authHeader({ id: 'user-1' }));
+
+    expect(prisma.concert.findMany).toHaveBeenCalledTimes(1);
   });
 
   it('does not read the older shows when nothing is new', async () => {
