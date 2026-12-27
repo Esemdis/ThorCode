@@ -167,6 +167,15 @@ describe('encoderArgs', () => {
     expect(arg(args, '-b:v')).toBe('0');
   });
 
+  it('asks NVENC for no B-frames, whose timestamps the mp4 muxer refused', () => {
+    expect(arg(encoderArgs({ vcodec: 'h264_nvenc', crf: 21, maxrateMbps: 8, preset: null }), '-bf')).toBe('0');
+    expect(encoderArgs({ vcodec: 'libx264', crf: 21, maxrateMbps: 8, preset: null })).not.toContain('-bf');
+  });
+
+  it('logs ffmpeg\'s warnings, the only place the muxer says why it refused', () => {
+    expect(arg(ffmpegArgs({ input: 'i', output: 'o', source: probed() }), '-loglevel')).toBe('warning');
+  });
+
   it('gives NVENC one of its own preset names', () => {
     // p1..p7. "veryfast" is an x264 name and h264_nvenc rejects it.
     expect(arg(encoderArgs({ vcodec: 'h264_nvenc', crf: 21, maxrateMbps: 8, preset: null }), '-preset'))

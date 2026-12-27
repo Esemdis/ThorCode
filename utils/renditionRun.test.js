@@ -57,6 +57,43 @@ describe('runChild (THO-1101)', () => {
     const [bin, argv] = nodeTho1101('console.error("one\\ntwo\\nthree\\nfour"); process.exit(3)');
     await expect(runChild(bin, argv)).rejects.toThrow(/exited 3: two \/ three \/ four$/);
   });
+
+  it('keeps the line that says why when the one after it repeats', async () => {
+    const [bin, argv] = nodeTho1101('console.error("why\\n" + "again\\n".repeat(15)); process.exit(1)');
+    await expect(runChild(bin, argv)).rejects.toThrow(/exited 1: why \/ again$/);
+  });
+
+  it('keeps the line that ended it last, though it was logged earlier too', async () => {
+    const [bin, argv] = nodeTho1101('console.error("the error\\nw1\\nw2\\nw3\\nthe error"); process.exit(1)');
+    await expect(runChild(bin, argv)).rejects.toThrow(/exited 1: w2 \/ w3 \/ the error$/);
+  });
+
+  it('does not count ffmpeg\'s notes about repeated lines as lines', async () => {
+    const [bin, argv] = nodeTho1101(
+      'console.error("why"); for (let n = 1; n < 5; n++) console.error(`again\\n    Last message repeated ${n} times`); process.exit(1)',
+    );
+    await expect(runChild(bin, argv)).rejects.toThrow(/exited 1: why \/ again$/);
+  });
+
+  it('keeps the reason in front of a flood, and joins no two halves into a line', async () => {
+    const [bin, argv] = nodeTho1101(
+      'console.error("the reason\\n" + "first of a pair\\nsecond of a pair\\n".repeat(5000)); process.exitCode = 1',
+    );
+    await expect(runChild(bin, argv)).rejects
+      .toThrow(/exited 1: the reason \/ first of a pair \/ second of a pair$/);
+  });
+
+  it('keeps the end of a last line too long to keep whole', async () => {
+    const [bin, argv] = nodeTho1101('console.error("start\\n" + "x".repeat(20000) + " the end"); process.exitCode = 1');
+    await expect(runChild(bin, argv)).rejects.toThrow(/x the end$/);
+  });
+
+  it('keeps the error that ended it behind a flood of warnings', async () => {
+    const [bin, argv] = nodeTho1101(
+      'for (let i = 0; i < 5000; i++) console.error("warning " + i); console.error("the error"); process.exitCode = 1',
+    );
+    await expect(runChild(bin, argv)).rejects.toThrow(/ \/ the error$/);
+  });
 });
 
 describe('the rendition image (THO-1101)', () => {
