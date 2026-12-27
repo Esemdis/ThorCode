@@ -1153,3 +1153,104 @@ describe('deduplicateConcerts and one night linked to different acts (THO-1359)'
     expect(deduplicateConcerts([{ ...vanaOnly, name: 'Vana' }, cenobiaOnly, fullBill, opeth])).toHaveLength(2);
   });
 });
+
+describe('checkDuplicateConcert and one night linked to different acts (THO-1361)', () => {
+  const txTho1361 = (rows) => ({
+    concert: { findMany: async () => rows, update: async () => ({}), updateMany: async () => ({}) },
+    concertBandReference: { findMany: async () => [], createMany: async () => ({}) },
+  });
+  // Different rooms and titles, so no rule but the one under test can match.
+  const storedVana = (over) => ({
+    id: 1, name: 'Vana @ Academy 2', venue: 'Academy 2', city: 'Manchester', latitude: '53.474', longitude: '-2.241',
+    concert_date: new Date('2027-04-22T19:00:00Z'), festival: false, source: 'bandsintown', metadata: '["Vana"]',
+    bands: [{ band: 2, band_rel: { name: 'Vana' } }], ...over,
+  });
+  const incomingNorthlane = (over) => ({
+    name: 'Northlane', venue: 'O2 Ritz', city: 'Manchester', latitude: '53.474', longitude: '-2.241',
+    concert_date: '2027-04-22T18:00:00Z', festival: false, source: 'bandsintown',
+    metadata: '["Northlane","Vana","Cenobia"]', ...over,
+  });
+  const check = (concert, row) => checkDuplicateConcert({
+    concert, bandIds: [1, 3], bandNames: ['Northlane', 'Cenobia'], tx: txTho1361([row]),
+  });
+
+  it("merges when the incoming lineup names the stored row's band", async () => {
+    const { isDuplicate, linked } = await check(incomingNorthlane(), storedVana());
+    expect(isDuplicate).toBe(true);
+    expect(linked).toEqual([1, 3]);
+  });
+
+  it("merges when the stored title is an act on the incoming bill", async () => {
+    const { isDuplicate } = await check(
+      incomingNorthlane({ name: 'Metalcore Night', metadata: null }), storedVana({ name: 'Northlane' }));
+    expect(isDuplicate).toBe(true);
+  });
+
+  it('merges when the incoming title is a band linked to the stored row', async () => {
+    const { isDuplicate } = await check(incomingNorthlane({ name: 'Vana', metadata: null }), storedVana());
+    expect(isDuplicate).toBe(true);
+  });
+
+  it("merges a support's own listing into the stored full bill", async () => {
+    const fullBill = {
+      id: 1, name: 'Northlane', venue: 'O2 Ritz', city: 'Manchester', latitude: '53.474', longitude: '-2.241',
+      concert_date: new Date('2027-04-22T18:00:00Z'), festival: false, source: 'bandsintown',
+      metadata: '["Northlane","Vana"]', bands: [{ band: 1, band_rel: { name: 'Northlane' } }],
+    };
+    const support = { ...fullBill, id: undefined, name: 'Vana @ Academy 2', venue: 'Academy 2', metadata: '["Vana"]', concert_date: '2027-04-22T19:00:00Z' };
+    const into = (row, concert) => checkDuplicateConcert({ concert, bandIds: [2], bandNames: ['Vana'], tx: txTho1361([row]) });
+
+    expect((await into(fullBill, { ...support })).linked).toEqual([2]);
+    // And by its title, when the stored lineup leaves it out.
+    expect((await into({ ...fullBill, metadata: null }, { ...support, name: 'Northlane' })).isDuplicate).toBe(true);
+    expect((await into({ ...fullBill, metadata: null }, { ...support })).isDuplicate).toBe(false);
+  });
+
+  it('keeps a show apart that is titled after a promoter, or that only opens with a band', async () => {
+    const promoter = 'Winiary Bookings';
+    expect((await check(
+      incomingNorthlane({ name: promoter, metadata: `["${promoter}","Northlane"]` }),
+      storedVana({ metadata: `["${promoter}","Vana"]` }),
+    )).isDuplicate).toBe(false);
+    expect((await check(
+      incomingNorthlane({ name: 'Vana: A Tribute', metadata: null }), storedVana(),
+    )).isDuplicate).toBe(false);
+  });
+
+  it('leaves a show that already merges to the row it merges into', async () => {
+    const sameEvent = storedVana({ id: 1, name: 'Metalcore Night', venue: 'O2 Ritz', bands: [], metadata: null });
+    const { existingConcert } = await checkDuplicateConcert({
+      concert: incomingNorthlane({ name: 'Metalcore Night' }), bandIds: [1, 3], bandNames: ['Northlane', 'Cenobia'],
+      tx: txTho1361([storedVana({ id: 2, name: 'Vana' }), sameEvent]),
+    });
+    expect(existingConcert.id).toBe(1);
+  });
+
+  it('links the whole known lineup to a row it shares no band with, and only then', async () => {
+    const merge = (row) => checkDuplicateConcert({
+      concert: incomingNorthlane(), bandIds: [1], bandNames: ['Northlane'], lineupIds: [1, 2, 3], tx: txTho1361([row]),
+    });
+    expect((await merge(storedVana())).linked).toEqual([1, 2, 3]);
+    const synced = storedVana({ bands: [{ band: 1, band_rel: { name: 'Northlane' } }] });
+    expect((await merge(synced)).linked).toEqual([1]);
+  });
+
+  it('keeps two shows that share only a promoter', async () => {
+    const promoted = '["Winiary Bookings"]';
+    const { isDuplicate } = await check(
+      incomingNorthlane({ metadata: promoted }), storedVana({ metadata: promoted }));
+    expect(isDuplicate).toBe(false);
+  });
+
+  it('keeps the next night, and the same night in another city', async () => {
+    expect((await check(incomingNorthlane({ concert_date: '2027-04-23T18:00:00Z' }), storedVana())).isDuplicate).toBe(false);
+    expect((await check(
+      incomingNorthlane({ city: 'Glasgow', latitude: '55.866', longitude: '-4.268' }), storedVana(),
+    )).isDuplicate).toBe(false);
+  });
+
+  it('leaves festivals on either side to their own rules', async () => {
+    expect((await check(incomingNorthlane(), storedVana({ festival: true, name: 'Some Fest' }))).isDuplicate).toBe(false);
+    expect((await check(incomingNorthlane({ festival: true, name: 'Some Fest' }), storedVana())).isDuplicate).toBe(false);
+  });
+});

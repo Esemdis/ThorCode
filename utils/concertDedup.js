@@ -219,7 +219,7 @@ function eventLabel(row, bandNames = []) {
   return label;
 }
 
-/** The band names on a stored row, for eventLabel. */
+/** The band names on a stored row. */
 function storedBandNames(row) {
   return (row.bands ?? []).map((ref) => ref.band_rel?.name).filter(Boolean);
 }
@@ -407,15 +407,16 @@ const CANDIDATE_FIELDS = {
 /**
  * The stored row an incoming concert belongs to, or null.
  *
- * Four rules, tried in order of how much they take on trust, each one confined
+ * Five rules, tried in order of how much they take on trust, each one confined
  * to candidates in the same place. Within a rule the longest bill wins, and the
  * lowest id breaks a tie, so the answer does not depend on the order Postgres
  * happened to return the rows in.
  *
+ * @param {string[]} bandNames - the incoming concert's own band names
  * @param {Set<number>} [upgraded] - ids the cluster check has just found to be
  *   a festival, which the rows themselves do not say yet
  */
-function findStoredMatch(concert, bandIds, candidates, upgraded = new Set()) {
+function findStoredMatch(concert, bandIds, candidates, bandNames, upgraded = new Set()) {
   const gap = (row) => dayGap(concert.concert_date, row.concert_date);
   const sharesABand = (row) => row.bands.some((ref) => bandIds.includes(ref.band));
   const isFestival = (row) => !!row.festival || upgraded.has(row.id);
@@ -435,6 +436,22 @@ function findStoredMatch(concert, bandIds, candidates, upgraded = new Set()) {
   const separateNight = (row, oneEvent = false) =>
     !!concert.source && concert.source === row.source && gap(row) > 0
     && !oneEvent && !(concert.festival && isFestival(row));
+
+  // Whether a band linked to one listing is on the other's bill, or is what the
+  // other is titled. Closer than sameNight, which folds rows for one answer: a
+  // merge here is for good. So a title is only matched on linked bands, since a
+  // lineup holds promoters too, and only whole, since "Northlane: A Tribute"
+  // opens with Northlane. A festival's bill says too little: two of them on one
+  // weekend share acts as a matter of course.
+  const canonicalNames = (names) => names.map(canonicalBandName).filter(Boolean);
+  const incomingBands = canonicalNames(bandNames);
+  const incomingTitle = canonicalBandName(concert.name);
+  const namesTheSameAct = (row) => {
+    if (concert.festival || isFestival(row)) return false;
+    const storedTitle = canonicalBandName(row.name);
+    return canonicalNames(storedBandNames(row)).some((name) => name === incomingTitle || billedActs(concert).has(name))
+      || incomingBands.some((name) => name === storedTitle || billedActs(row).has(name));
+  };
 
   const rules = [
     // The same band cannot be in two places on one night.
@@ -490,6 +507,11 @@ function findStoredMatch(concert, bandIds, candidates, upgraded = new Set()) {
       }
       return true;
     },
+
+    // One listing links the headliner and the other only a support act, which
+    // share no band but name each other (THO-1361). Last, so that it decides
+    // only for a show that would otherwise be stored as a second one.
+    (row) => gap(row) === 0 && namesTheSameAct(row),
   ];
 
   const here = candidates.filter((row) => nearby(concert, row));
@@ -607,6 +629,10 @@ function adoptedTime(stored, incoming) {
  * insert, if this turns out not to be a duplicate, and to say which kind of
  * duplicate it was.
  *
+ * @param {number[]} [lineupIds] - every known band the concert's lineup names.
+ *   An insert links them all, so a merge into a row that shares none of
+ *   `bandIds` does too: until THO-1361 most of those were inserts. A row that
+ *   shares one has been synced before, and its bill is left as it was.
  * @param {object[]} [candidates] - the stored rows in this concert's window,
  *   already read. /bulk passes them from one read for its whole batch
  *   (utils/bulkCandidates.js, THO-968); left out, they are read here. Must be
@@ -618,7 +644,7 @@ function adoptedTime(stored, incoming) {
  *   cluster check flagged as a festival, written whether or not the concert
  *   turned out to be a duplicate.
  */
-async function checkDuplicateConcert({ concert, bandIds, bandNames = [], tx, notify = false, candidates }) {
+async function checkDuplicateConcert({ concert, bandIds, bandNames = [], lineupIds = [], tx, notify = false, candidates }) {
   const nothing = { isDuplicate: false, existingConcert: null, linked: [], merged: {}, upgraded: [] };
   if (!concert.concert_date) return nothing;
 
@@ -650,7 +676,7 @@ async function checkDuplicateConcert({ concert, bandIds, bandNames = [], tx, not
     }
   }
 
-  const stored = findStoredMatch(concert, bandIds, candidates, upgraded);
+  const stored = findStoredMatch(concert, bandIds, candidates, bandNames, upgraded);
   if (!stored) return { ...nothing, upgraded: [...upgraded] };
 
   const data = mergedFields(stored, concert);
@@ -658,11 +684,13 @@ async function checkDuplicateConcert({ concert, bandIds, bandNames = [], tx, not
     await tx.concert.update({ where: { id: stored.id }, data });
   }
 
+  const known = stored.bands.some((ref) => bandIds.includes(ref.band));
+  const toLink = [...new Set([...bandIds, ...(known ? [] : lineupIds)])];
   const alreadyOnBill = await tx.concertBandReference.findMany({
-    where: { concert: stored.id, band: { in: bandIds } },
+    where: { concert: stored.id, band: { in: toLink } },
     select: { band: true },
   });
-  const linked = [...new Set(bandIds)].filter(
+  const linked = toLink.filter(
     (id) => !alreadyOnBill.some((ref) => ref.band === id),
   );
   if (linked.length > 0) {

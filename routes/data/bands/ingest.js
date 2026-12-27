@@ -387,7 +387,7 @@ router.post(
           const bandNames = resolved.map((b) => b.name);
 
           const { isDuplicate, existingConcert, linked, merged, upgraded } = await checkDuplicateConcert({
-            concert, bandIds, bandNames, tx, notify, candidates: candidates.forShow(concert),
+            concert, bandIds, bandNames, lineupIds: lineupBandIds(metadata), tx, notify, candidates: candidates.forShow(concert),
           });
           // Every write the check made, mirrored for the shows after this one.
           // The festival flags are written whether or not this was a duplicate.

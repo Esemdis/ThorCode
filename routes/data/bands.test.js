@@ -933,6 +933,27 @@ describe('POST /bulk', () => {
       expect(res.body.details.duplicateConcerts[0]).toMatchObject({ index: 1, concertId: 100 });
     });
 
+    it("stores one night once when a support's listing comes first, with everyone on it (THO-1361)", async () => {
+      prisma.band.findMany.mockResolvedValue([
+        { id: 1, name: 'Northlane', ticketmaster_id: null },
+        { id: 2, name: 'Vana', ticketmaster_id: null },
+        { id: 3, name: 'Cenobia', ticketmaster_id: null },
+      ]);
+      prisma.concertBandReference.findMany.mockResolvedValue([{ band: 2 }]);
+      const support = { ...concert('Academy 2', [{ band_id: 2 }]), name: 'Vana @ Academy 2', metadata: '["Vana"]' };
+      const headline = { ...concert('O2 Ritz', [{ band_id: 1 }]), name: 'Northlane', metadata: '["Northlane","Vana","Cenobia"]' };
+
+      const res = await tho968Send([support, headline]);
+
+      expect(res.body.details.errors).toEqual([]);
+      expect(res.body.inserted).toBe(1);
+      expect(res.body.duplicates).toBe(1);
+      expect(prisma.concertBandReference.createMany).toHaveBeenLastCalledWith({
+        data: [{ concert: 100, band: 1, notify_pending: false }, { concert: 100, band: 3, notify_pending: false }],
+        skipDuplicates: true,
+      });
+    });
+
     it('lets a show rolled back to its savepoint leave no trace, so the same night after it still goes in', async () => {
       prisma.concert.create
         .mockImplementationOnce(async () => { throw new Error('insert failed'); })
