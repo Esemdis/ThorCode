@@ -170,6 +170,7 @@ describe('POST /attendances/:id/media', () => {
       'DELETE /media/:id [4]',
       'DELETE /media [5]',
       'POST /media/:id/share [6]',
+      'GET /media/:id/share [6]',
       'DELETE /media/:id/share [4]',
       'POST /album-shares [3]',
       'DELETE /album-shares [3]',
@@ -4044,6 +4045,10 @@ describe('sharing one file by public link', () => {
   const revoke = (as = user) => request(app())
     .delete('/data/concerts/media/1/share')
     .set(...authHeader(as));
+  const checkTho1368 = (range = {}, as = user) => request(app())
+    .get('/data/concerts/media/1/share')
+    .query(range)
+    .set(...authHeader(as));
   const tokenOf = (res) => res.body.data.url.split('/').pop();
 
   describe('POST /media/:id/share', () => {
@@ -4102,6 +4107,67 @@ describe('sharing one file by public link', () => {
       expect([a.status, b.status]).toEqual([200, 200]);
       expect(prisma.mediaShareLink.create).toHaveBeenCalledTimes(1);
       expect(b.body.data.url).toBe(a.body.data.url);
+    });
+  });
+
+  describe('GET /media/:id/share', () => {
+    it('refuses an unauthenticated caller', async () => {
+      await request(app()).get('/data/concerts/media/1/share').expect(401);
+    });
+
+    it('answers the same 404 for someone else\'s file and for one that does not exist', async () => {
+      await share().expect(200);
+      const theirs = await checkTho1368({}, { id: 'someone-else', role: 'USER' }).expect(404);
+      prisma.concertMedia.findUnique = vi.fn(async () => null);
+      const missing = await checkTho1368().expect(404);
+
+      expect(theirs.body).toEqual({ success: false, error: 'Media not found' });
+      expect(missing.body).toEqual(theirs.body);
+    });
+
+    it('refuses an id that is not a number', async () => {
+      await request(app()).get('/data/concerts/media/abc/share').set(...authHeader(user)).expect(400);
+      expect(prisma.concertMedia.findUnique).not.toHaveBeenCalled();
+    });
+
+    it('says none, and makes no link, for a file that was never shared', async () => {
+      const res = await checkTho1368().expect(200);
+      expect(res.body).toEqual({ success: true, data: { status: 'none' } });
+      expect(prisma.mediaShareLink.create).not.toHaveBeenCalled();
+    });
+
+    it('hands back the live link Share made, in the same shape, without making another', async () => {
+      const shared = await share().expect(200);
+      const res = await checkTho1368().expect(200);
+      expect(res.body).toEqual(shared.body);
+      expect(prisma.mediaShareLink.create).toHaveBeenCalledTimes(1);
+    });
+
+    it('says none after a stop, and still makes no link', async () => {
+      // The bug this route exists for: the lightbox polled with POST, which
+      // answered a stopped link with a new live one.
+      await share().expect(200);
+      await revoke().expect(204);
+
+      const res = await checkTho1368().expect(200);
+      expect(res.body.data).toEqual({ status: 'none' });
+      expect(prisma.mediaShareLink.create).toHaveBeenCalledTimes(1);
+      expect(links.filter((l) => l.revoked_at === null)).toEqual([]);
+    });
+
+    it('says none once the link has expired', async () => {
+      await share().expect(200);
+      links[0].expires_at = new Date(Date.now() - 1000);
+
+      const res = await checkTho1368().expect(200);
+      expect(res.body.data).toEqual({ status: 'none' });
+      expect(prisma.mediaShareLink.create).toHaveBeenCalledTimes(1);
+    });
+
+    it('is never cached, whether or not there is a link', async () => {
+      expect((await checkTho1368().expect(200)).headers['cache-control']).toBe('private, no-store');
+      await share().expect(200);
+      expect((await checkTho1368().expect(200)).headers['cache-control']).toBe('private, no-store');
     });
   });
 
@@ -4363,6 +4429,105 @@ describe('sharing one file by public link', () => {
 
       const res = await shareMoment({ start_ms: 83_000, end_ms: 101_000 }).expect(200);
       expect(res.body.data.status).toBe('ready');
+    });
+
+    describe('checked without asking for a link (THO-1368)', () => {
+      const momentTho1368 = { start_ms: 83_000, end_ms: 101_000 };
+
+      it('reports the same link preparing, then ready, then failed', async () => {
+        const shared = await shareMoment(momentTho1368).expect(200);
+        const cut = join(clipsDir(), `${links.at(-1).id}.mp4`);
+
+        const preparing = await checkTho1368(momentTho1368).expect(200);
+        expect(preparing.body).toEqual(shared.body);
+        expect(preparing.body.data.status).toBe('preparing');
+
+        await writeFile(cut, 'clip bytes');
+        const ready = await checkTho1368(momentTho1368).expect(200);
+        expect(ready.body.data).toEqual({ ...shared.body.data, status: 'ready' });
+
+        const { rm } = await import('node:fs/promises');
+        await rm(cut);
+        await writeFile(`${cut}.failed`, 'ffprobe exited 1');
+        const failed = await checkTho1368(momentTho1368).expect(200);
+        expect(failed.body.data).toEqual({ ...shared.body.data, status: 'failed' });
+        expect(prisma.mediaShareLink.create).toHaveBeenCalledTimes(1);
+      });
+
+      it('says none for a moment when only the whole file is shared', async () => {
+        await share().expect(200);
+        const res = await checkTho1368(momentTho1368).expect(200);
+        expect(res.body.data).toEqual({ status: 'none' });
+        expect(prisma.mediaShareLink.create).toHaveBeenCalledTimes(1);
+      });
+
+      it('says none for the whole file when only a moment is shared', async () => {
+        await shareMoment(momentTho1368).expect(200);
+        const res = await checkTho1368().expect(200);
+        expect(res.body.data).toEqual({ status: 'none' });
+        expect(prisma.mediaShareLink.create).toHaveBeenCalledTimes(1);
+      });
+
+      it('finds the link by the range as asked, when its end is past the video\'s length', async () => {
+        const asked = { start_ms: 200_000, end_ms: 999_000 };
+        const shared = await shareMoment(asked).expect(200);
+        expect(shared.body.data.end_ms).toBeNull();
+
+        expect((await checkTho1368(asked).expect(200)).body).toEqual(shared.body);
+        // And by the range as answered, which is what the lightbox sends back.
+        expect((await checkTho1368({ start_ms: 200_000 }).expect(200)).body).toEqual(shared.body);
+      });
+
+      it('refuses a moment of a photograph', async () => {
+        prisma.concertMedia.findUnique = vi.fn(async () => owned);
+        const res = await checkTho1368({ start_ms: 0, end_ms: 5000 }).expect(400);
+        expect(res.body.error).toMatch(/only a video/i);
+      });
+
+      it('refuses a moment under a second, and a repeated or non-integer time', async () => {
+        await checkTho1368({ start_ms: 5000, end_ms: 5400 }).expect(400);
+        await checkTho1368({ start_ms: 1.5, end_ms: 5000 }).expect(400);
+        await checkTho1368({ start_ms: -1, end_ms: 5000 }).expect(400);
+        await checkTho1368({ start_ms: 'soon' }).expect(400);
+        await checkTho1368('start_ms=').expect(400);
+        await checkTho1368('start_ms=1000&start_ms=2000&end_ms=9000').expect(400);
+        expect(prisma.mediaShareLink.findFirst).not.toHaveBeenCalled();
+      });
+
+      it('leaves no cut request behind when a stop lands during a check', async () => {
+        await shareMoment(momentTho1368).expect(200);
+        const { rm } = await import('node:fs/promises');
+        await rm(join(root, 'cache'), { recursive: true, force: true });
+        // The link is read as live, and then the answer is slow to arrive:
+        // time enough for a stop to finish if nothing held it back.
+        const find = prisma.mediaShareLink.findFirst;
+        let reading;
+        const read = new Promise((resolve) => { reading = resolve; });
+        prisma.mediaShareLink.findFirst = vi.fn(async (args) => {
+          const link = await find(args);
+          reading();
+          await sleep(50);
+          return link;
+        });
+
+        const checking = checkTho1368(momentTho1368).then((res) => res);
+        await read;
+        await revoke().expect(204);
+        expect((await checking).status).toBe(200);
+
+        expect(await readdir(clipsDir())).toEqual([]);
+        expect((await checkTho1368(momentTho1368).expect(200)).body.data).toEqual({ status: 'none' });
+      });
+
+      it('asks for the cut again when cache/ has been cleared out from under it', async () => {
+        await shareMoment(momentTho1368).expect(200);
+        const { rm } = await import('node:fs/promises');
+        await rm(join(root, 'cache'), { recursive: true, force: true });
+
+        const res = await checkTho1368(momentTho1368).expect(200);
+        expect(res.body.data.status).toBe('preparing');
+        expect(await readdir(clipsDir())).toEqual([`${links.at(-1).id}.json`]);
+      });
     });
 
     it('refuses a moment of a photograph', async () => {
