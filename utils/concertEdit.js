@@ -8,6 +8,8 @@
  * ingest.js); a past show's edit always sticks.
  */
 
+const { titledForRoom } = require('./concertDedup');
+
 const VENUE_MAX_LENGTH = 200;
 const DAY_ONLY = /^\d{4}-\d{2}-\d{2}$/;
 
@@ -44,6 +46,27 @@ function parseConcertDate(value, existingDate = null) {
   if (!/^\d{4}-\d{2}-\d{2}T/.test(text)) return null;
   const at = new Date(text);
   return Number.isNaN(at.getTime()) ? null : at;
+}
+
+/**
+ * The title a show should carry once its venue is corrected (THO-1407).
+ *
+ * "Northlane @ Fållan" names the room it has left. Kept, the dedup no longer
+ * reads the title as naming the row's venue, and the next band's
+ * "Opeth @ Fållan" a few days later was merged into this show and never stored
+ * (the same trap as THO-1361, which the sync's own moves close in movedFields).
+ * Only a fallback title that named the old venue is rewritten; a real event
+ * name stays whatever the room.
+ *
+ * @param {{name?: string|null, venue?: string|null, city?: string|null}} stored the show before the edit
+ * @param {string} newVenue
+ * @returns {string|null} the new title, or null to leave the name alone
+ */
+function retitleForVenue(stored, newVenue) {
+  if (!stored || !newVenue || newVenue === stored.venue || !titledForRoom(stored)) return null;
+  const name = stored.name;
+  const at = name.includes(' @ ') ? name.indexOf(' @ ') + 3 : name.toLowerCase().indexOf(' at ') + 4;
+  return `${name.slice(0, at)}${newVenue}`;
 }
 
 /**
@@ -90,4 +113,4 @@ function parseConcertEdit(body, existing) {
   return { changes, position };
 }
 
-module.exports = { VENUE_MAX_LENGTH, parseConcertDate, parseConcertEdit };
+module.exports = { VENUE_MAX_LENGTH, parseConcertDate, parseConcertEdit, retitleForVenue };

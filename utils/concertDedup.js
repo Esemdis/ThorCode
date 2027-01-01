@@ -980,6 +980,7 @@ function foldDays(concerts, reach) {
 module.exports = {
   billedActs,
   isFallbackName,
+  titledForRoom,
   // Shared by other modules for fuzzy matching
   haversineKm,
   hasTimeOfDay,

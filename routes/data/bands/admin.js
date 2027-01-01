@@ -17,7 +17,7 @@ const roleCheck = require('../../../middlewares/roleCheck');
 const prisma = require('../../../prisma/client');
 const { Prisma } = require('@prisma/client');
 const { detachAttendances, withDetach } = require('../../../utils/mediaDetach');
-const { parseConcertEdit } = require('../../../utils/concertEdit');
+const { parseConcertEdit, retitleForVenue } = require('../../../utils/concertEdit');
 const { venueId } = require('../../../utils/venueMatch');
 const { changesConcertWeather } = require('../../../utils/concertWeather');
 
@@ -290,11 +290,13 @@ router.patch('/concerts/:concertId', auth, roleCheck(['ADMIN']), async (req, res
     const { updated, movedIds } = await prisma.$transaction(async (tx) => {
       // Read again inside: another admin may have moved the show to another
       // Venue since the first read, and the position goes to the Venue it is at.
-      const current = await tx.concert.findUnique({ where: { id: concertId }, select: { city_id: true, venue_id: true } });
+      const current = await tx.concert.findUnique({ where: { id: concertId }, select: { city_id: true, venue_id: true, name: true, venue: true, city: true } });
       if (!current) return { updated: null, movedIds: [] };
       const data = { ...edit.changes };
       if (edit.changes.venue !== undefined) {
         data.venue_id = await venueId(tx, { name: edit.changes.venue, cityId: current.city_id });
+        const title = retitleForVenue(current, edit.changes.venue);
+        if (title) data.name = title;
       }
       const venueNow = data.venue_id !== undefined ? data.venue_id : current.venue_id;
 
