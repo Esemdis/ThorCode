@@ -97,8 +97,13 @@ function alertFor(follow, state, { sale, now }) {
   // Ten minutes before the sale opens. Late rather than never when the job
   // has been down: the alert still names the show, and going out once is
   // what reminded_at is for.
-  if (state === "on_sale_soon" && !follow.reminded_at && sale && now.getTime() >= sale.at.getTime() - REMIND_BEFORE_MIN * 60 * 1000) {
-    return "sale_today";
+  if (state === "on_sale_soon" && sale) {
+    const dueAt = sale.at.getTime() - REMIND_BEFORE_MIN * 60 * 1000;
+    // reminded_at is never cleared, so it counts only when it falls inside the
+    // window of the sale the show has now. One from before that window was
+    // for an earlier date, and a sale put off needs its own reminder.
+    const reminded = follow.reminded_at && new Date(follow.reminded_at).getTime() >= dueAt;
+    if (!reminded && now.getTime() >= dueAt) return "sale_today";
   }
   return null;
 }
