@@ -15,10 +15,12 @@ const { loadBandMatcher } = require('../../../utils/bandLookup');
 const auth = require('../../../auth/verifyJWT');
 const roleCheck = require('../../../middlewares/roleCheck');
 const prisma = require('../../../prisma/client');
+const { Prisma } = require('@prisma/client');
 const { storedCity } = require('../../../utils/cityMatch');
 const { venueId } = require('../../../utils/venueMatch');
 const { startOfTodayUtc } = require('../../../utils/startOfTodayUtc');
 const { loadBulkCandidates } = require('../../../utils/bulkCandidates');
+const { changesConcertWeather } = require('../../../utils/concertWeather');
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 // Two positions further apart than this are two places, not one venue under
@@ -302,6 +304,11 @@ router.post(
                   Object.assign(moved, place);
                   Object.assign(concertFieldUpdate, place);
                 }
+              }
+
+              // Weather fetched for the old day or place is wrong for this one.
+              if (changesConcertWeather(existingByEventId, concertFieldUpdate)) {
+                concertFieldUpdate.weather = Prisma.DbNull;
               }
 
               // A moved show, or one stored with no venue name, is at another Venue now.

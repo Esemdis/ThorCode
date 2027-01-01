@@ -1452,14 +1452,14 @@ describe('PATCH /concerts/:concertId (THO-998)', () => {
 
     expect(res.status).toBe(200);
     expect(prisma.concert.findMany).toHaveBeenCalledWith({
-      where: { venue_id: 9, id: { not: 55 } }, select: { id: true },
+      where: { venue_id: 9, id: { not: 55 } }, select: { id: true, latitude: true, longitude: true },
     });
     expect(prisma.venue.update).toHaveBeenCalledWith({ where: { id: 9 }, data: { latitude: 60.1693, longitude: 24.9312 } });
     expect(prisma.concert.updateMany).toHaveBeenCalledWith({
       where: { id: { in: [70, 71] } }, data: { latitude: '60.1693', longitude: '24.9312' },
     });
     expect(prisma.concert.update).toHaveBeenCalledWith(expect.objectContaining({
-      where: { id: 55 }, data: { latitude: '60.1693', longitude: '24.9312' },
+      where: { id: 55 }, data: { latitude: '60.1693', longitude: '24.9312', weather: expect.anything() },
     }));
     expect(res.body.moved_ids).toEqual([70, 71]);
     expect(res.body.concert).toMatchObject({ id: 55, latitude: '60.1693', longitude: '24.9312' });
@@ -1509,7 +1509,7 @@ describe('PATCH /concerts/:concertId (THO-998)', () => {
 
     const res = await patchTho998({ venue: 'Nalen', latitude: 59.33, longitude: 18.06 });
 
-    expect(prisma.concert.findMany).toHaveBeenCalledWith({ where: { venue_id: 33, id: { not: 55 } }, select: { id: true } });
+    expect(prisma.concert.findMany).toHaveBeenCalledWith({ where: { venue_id: 33, id: { not: 55 } }, select: { id: true, latitude: true, longitude: true } });
     expect(prisma.venue.update).toHaveBeenCalledWith({ where: { id: 33 }, data: { latitude: 59.33, longitude: 18.06 } });
     expect(res.body.moved_ids).toEqual([80]);
   });
