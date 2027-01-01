@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { createRequire } from 'node:module';
 
-const { parseConcertDate, parseConcertEdit, VENUE_MAX_LENGTH } = createRequire(import.meta.url)('./concertEdit.js');
+const { parseConcertDate, parseConcertEdit, retitleForVenue, VENUE_MAX_LENGTH } = createRequire(import.meta.url)('./concertEdit.js');
 
 describe('parseConcertDate (THO-998)', () => {
   it('takes a day on its own as that day at midnight UTC for a show with no date yet', () => {
@@ -67,5 +67,29 @@ describe('parseConcertEdit (THO-998)', () => {
 
   it('refuses a bad date without applying the rest', () => {
     expect(parseConcertEdit({ concert_date: '2026-13-01', venue: 'Nalen' }, stored).error).toMatch(/concert_date/);
+  });
+});
+
+describe('retitleForVenue', () => {
+  const retitleStored = { name: 'Northlane @ Fållan', venue: 'Fållan', city: 'Stockholm' };
+
+  it('rewrites a "Band @ Venue" title that named the old venue', () => {
+    expect(retitleForVenue(retitleStored, 'Slaktkyrkan')).toBe('Northlane @ Slaktkyrkan');
+  });
+
+  it('rewrites a "Band at Venue" title and keeps its wording', () => {
+    expect(retitleForVenue({ ...retitleStored, name: 'Northlane at Fållan' }, 'Slaktkyrkan')).toBe('Northlane at Slaktkyrkan');
+  });
+
+  it('leaves a real event name alone', () => {
+    expect(retitleForVenue({ ...retitleStored, name: 'Northlane Spring Tour' }, 'Slaktkyrkan')).toBeNull();
+  });
+
+  it('leaves a title whose "@" was not the old venue alone', () => {
+    expect(retitleForVenue({ ...retitleStored, name: 'Northlane @ Annan Scen' }, 'Slaktkyrkan')).toBeNull();
+  });
+
+  it('leaves the name alone when the venue is unchanged', () => {
+    expect(retitleForVenue(retitleStored, 'Fållan')).toBeNull();
   });
 });
