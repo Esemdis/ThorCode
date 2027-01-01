@@ -17,6 +17,7 @@ const roleCheck = require('../../../middlewares/roleCheck');
 const prisma = require('../../../prisma/client');
 const { storedCity } = require('../../../utils/cityMatch');
 const { venueId } = require('../../../utils/venueMatch');
+const { startOfTodayUtc } = require('../../../utils/startOfTodayUtc');
 const { loadBulkCandidates } = require('../../../utils/bulkCandidates');
 
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -55,12 +56,16 @@ const BULK_INGEST_LOCK_KEY = 968_000_001;
 function movedFields(existing, incoming, now = new Date()) {
   const moved = {};
   const was = existing.concert_date ? new Date(existing.concert_date) : null;
-  if (!was || was <= now) return moved;
+  // A show listed without a start time sits at exactly 00:00 UTC on its day
+  // and would read as over from the first minute of it, so postponing it on the
+  // day it was to be played lost the new date (THO-1409). Only that instant is
+  // let through: a start time that has passed, or an earlier day, still stays.
+  const startOfToday = startOfTodayUtc(now).getTime();
+  if (!was || (was <= now && was.getTime() !== startOfToday)) return moved;
 
   const next = incoming.concert_date ? new Date(incoming.concert_date) : null;
   if (next && !Number.isNaN(next.getTime())) {
     const day = (d) => Math.floor(d.getTime() / DAY_MS);
-    const startOfToday = day(now) * DAY_MS;
     if (next.getTime() >= startOfToday && day(next) !== day(was)) {
       moved.concert_date = next;
       // The source says how concert_date is read (Songkick stores a true
