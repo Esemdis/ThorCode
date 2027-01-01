@@ -177,6 +177,24 @@ describe('alertFor', () => {
     expect(alertFor(told('on_sale_soon', { reminded_at: new Date() }), 'on_sale_soon', at('2026-11-02T08:50:00Z'))).toBeNull();
   });
 
+  it('reminds again when a sale it already reminded about is put off to a later day', () => {
+    // reminded_at is only ever written, never cleared, so the reminder for the
+    // first date used to count as the reminder for every later one.
+    const oldReminder = new Date('2026-11-02T08:50:00Z');
+    const moved = { at: new Date('2026-11-09T09:00:00Z'), assumed: true };
+    const follow = told('on_sale_soon', { reminded_at: oldReminder });
+    expect(alertFor(follow, 'on_sale_soon', { sale: moved, now: new Date('2026-11-09T08:44:00Z') })).toBeNull();
+    expect(alertFor(follow, 'on_sale_soon', { sale: moved, now: new Date('2026-11-09T08:50:00Z') })).toBe('sale_today');
+  });
+
+  it('reminds once per sale, also when the reminder went out late', () => {
+    const lateReminder = new Date('2026-11-02T11:00:00Z');
+    const follow = told('on_sale_soon', { reminded_at: lateReminder });
+    expect(alertFor(follow, 'on_sale_soon', at('2026-11-02T11:05:00Z'))).toBeNull();
+    const onTheMark = told('on_sale_soon', { reminded_at: new Date('2026-11-02T08:50:00Z') });
+    expect(alertFor(onTheMark, 'on_sale_soon', at('2026-11-02T08:55:00Z'))).toBeNull();
+  });
+
   it('is not due the day before, nor at eight on the morning itself', () => {
     expect(alertFor(told('on_sale_soon'), 'on_sale_soon', at('2026-11-01T20:00:00Z'))).toBeNull();
     expect(alertFor(told('on_sale_soon'), 'on_sale_soon', at('2026-11-02T07:00:00Z'))).toBeNull();
