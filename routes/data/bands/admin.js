@@ -19,6 +19,7 @@ const { Prisma } = require('@prisma/client');
 const { detachAttendances, withDetach } = require('../../../utils/mediaDetach');
 const { parseConcertEdit, retitleForVenue } = require('../../../utils/concertEdit');
 const { venueId } = require('../../../utils/venueMatch');
+const { changesConcertWeather } = require('../../../utils/concertWeather');
 
 /**
  * Match unsearched bands to Spotify artists, so the overview has photos before
@@ -307,7 +308,7 @@ router.patch('/concerts/:concertId', auth, roleCheck(['ADMIN']), async (req, res
         if (venueNow != null) {
           const others = await tx.concert.findMany({
             where: { venue_id: venueNow, id: { not: concertId } },
-            select: { id: true },
+            select: { id: true, latitude: true, longitude: true },
           });
           moved = others.map((o) => o.id);
           await tx.venue.update({ where: { id: venueNow }, data: { latitude, longitude } });
@@ -317,8 +318,14 @@ router.patch('/concerts/:concertId', auth, roleCheck(['ADMIN']), async (req, res
               data: { latitude: data.latitude, longitude: data.longitude },
             });
           }
+          // Only the shows whose pin actually moves: the others' weather is for this place.
+          const wrongWeather = others.filter((o) => changesConcertWeather(o, data)).map((o) => o.id);
+          if (wrongWeather.length) {
+            await tx.concert.updateMany({ where: { id: { in: wrongWeather } }, data: { weather: Prisma.DbNull } });
+          }
         }
       }
+      if (changesConcertWeather(concert, data)) data.weather = Prisma.DbNull;
       const row = await tx.concert.update({ where: { id: concertId }, data, select: EDITED_CONCERT_SELECT });
       return { updated: row, movedIds: moved };
     });
